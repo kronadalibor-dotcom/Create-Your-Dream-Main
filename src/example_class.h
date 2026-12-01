@@ -74,6 +74,7 @@ private:
 	int max_filled_y;
 	int min_terrain_y;
 	int max_terrain_y;
+	int min_mined_y;
 	int high_min_x, high_max_x;
 	int high_min_z, high_max_z;
 	int chunk_gx_origin;
@@ -106,6 +107,12 @@ private:
 		return (x >= 0 && x < size_x && y >= 0 && y < size_y && z >= 0 && z < size_z);
 	}
 
+	inline bool is_solid_voxel_fast(const uint8_t* ids_r, int x, int y, int z) const {
+		if (x < 0 || x >= size_x || y < 0 || y >= size_y || z < 0 || z >= size_z) return false;
+		uint8_t pid = ids_r[x + size_x * (y + size_y * z)];
+		return (pid != 0 && pid != 52 && pid != 54 && pid != 55);
+	}
+
 	void ensure_render_resources();
 	static void build_single_tree_archetype(int archetype_idx);
 	void stamp_cached_tree_in_sector(int gx_min, int gz_min, int tree_gx, int tree_gz, int tree_base_y, int arch_id);
@@ -136,6 +143,16 @@ public:
 
 	bool check_cylinder_collision(Vector3 world_feet_pos, float radius, float height) const;
 	float get_ground_y_near(float world_x, float current_feet_y, float world_z) const;
+
+	// === NATÍV C++ COLLISION V3, TÖRMELÉK-FIZIKA ÉS BÁNYÁSZAT METÓDUSOK ===
+	bool check_obb_collision_v3(Vector3 box_center, Basis box_basis, Vector3 half_ext, float min_world_y = -9999.0f, float skin = 0.0006f) const;
+	Vector3 compute_obb_pushout_v3(Vector3 box_center, Basis box_basis, Vector3 half_ext, float min_world_y = -9999.0f, float skin = 0.0006f, bool horizontal_only = false) const;
+	Dictionary resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, float skin = 0.0006f) const;
+	static float compute_hand_surface_offset_v3(Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, Vector3 hand_dir, float skin = 0.0006f);
+	static Dictionary resolve_debris_pair_v3(Vector3 pos1, Basis b1, Vector3 he1, float fs1, PackedInt32Array vox1_packed, Vector3 pos2, Basis b2, Vector3 he2, float fs2, PackedInt32Array vox2_packed, float skin = 0.0006f);
+	static Dictionary analyze_debris_body_v3(PackedInt32Array local_voxels_packed, Vector3i grid_size, float frag_scale, Vector3 half_ext);
+	static Dictionary evaluate_ground_balance_v3(Basis b, Vector3 he, Dictionary phys_data);
+	Dictionary mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels = 14);
 
 	void generate_biome1_sector(int chunk_x, int chunk_z, int world_seed);
 	Dictionary raycast_voxel(Vector3 world_origin, Vector3 world_dir, float max_dist) const;
