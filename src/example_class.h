@@ -104,18 +104,27 @@ private:
 	}
 
 	inline bool is_valid_coord(int x, int y, int z) const {
-		return (x >= 0 && x < size_x && y >= 0 && y < size_y && z >= 0 && z < size_z);
+		return (x >= 0 && x < size_x &&
+		        y >= 0 && y < size_y &&
+		        z >= 0 && z < size_z);
 	}
 
-	inline bool is_solid_voxel_fast(const uint8_t* ids_r, int x, int y, int z) const {
-		if (x < 0 || x >= size_x || y < 0 || y >= size_y || z < 0 || z >= size_z) return false;
+	inline bool is_solid_voxel_fast(
+		const uint8_t* ids_r, int x, int y, int z
+	) const {
+		if (x < 0 || x >= size_x ||
+		    y < 0 || y >= size_y ||
+		    z < 0 || z >= size_z) return false;
 		uint8_t pid = ids_r[x + size_x * (y + size_y * z)];
 		return (pid != 0 && pid != 52 && pid != 54 && pid != 55);
 	}
 
 	void ensure_render_resources();
 	static void build_single_tree_archetype(int archetype_idx);
-	void stamp_cached_tree_in_sector(int gx_min, int gz_min, int tree_gx, int tree_gz, int tree_base_y, int arch_id);
+	void stamp_cached_tree_in_sector(
+		int gx_min, int gz_min, int tree_gx, int tree_gz,
+		int tree_base_y, int arch_id
+	);
 
 protected:
 	static void _bind_methods();
@@ -124,13 +133,17 @@ public:
 	VoxelBody3D();
 	~VoxelBody3D();
 
-	void initialize_grid(int p_x, int p_y, int p_z, float p_voxel_scale = 0.1f);
+	void initialize_grid(
+		int p_x, int p_y, int p_z, float p_voxel_scale = 0.1f
+	);
 	void wake_up();
 	void sleep_sector();
 	bool is_sector_sleeping() const { return is_sleeping; }
 
 	int build_next_tree_archetype();
-	int get_built_tree_archetypes_count() const { return built_tree_archetypes_count; }
+	int get_built_tree_archetypes_count() const {
+		return built_tree_archetypes_count;
+	}
 	void refresh_tree_archetype_mesh() {}
 
 	void fill_block(int p_pixel_id);
@@ -141,21 +154,62 @@ public:
 	int get_voxel_durability(int x, int y, int z) const;
 	int get_surface_y(int x, int z) const;
 
-	bool check_cylinder_collision(Vector3 world_feet_pos, float radius, float height) const;
-	float get_ground_y_near(float world_x, float current_feet_y, float world_z) const;
+	bool check_cylinder_collision(
+		Vector3 world_feet_pos, float radius, float height
+	) const;
+	float get_ground_y_near(
+		float world_x, float current_feet_y, float world_z
+	) const;
 
-	// === NATÍV C++ COLLISION V3, TÖRMELÉK-FIZIKA ÉS BÁNYÁSZAT METÓDUSOK ===
-	bool check_obb_collision_v3(Vector3 box_center, Basis box_basis, Vector3 half_ext, float min_world_y = -9999.0f, float skin = 0.0006f) const;
-	Vector3 compute_obb_pushout_v3(Vector3 box_center, Basis box_basis, Vector3 half_ext, float min_world_y = -9999.0f, float skin = 0.0006f, bool horizontal_only = false) const;
-	Dictionary resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, float skin = 0.0006f) const;
-	static float compute_hand_surface_offset_v3(Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, Vector3 hand_dir, float skin = 0.0006f);
-	static Dictionary resolve_debris_pair_v3(Vector3 pos1, Basis b1, Vector3 he1, float fs1, PackedInt32Array vox1_packed, Vector3 pos2, Basis b2, Vector3 he2, float fs2, PackedInt32Array vox2_packed, float skin = 0.0006f);
-	static Dictionary analyze_debris_body_v3(PackedInt32Array local_voxels_packed, Vector3i grid_size, float frag_scale, Vector3 half_ext);
-	static Dictionary evaluate_ground_balance_v3(Basis b, Vector3 he, Dictionary phys_data);
-	Dictionary mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels = 14);
+	bool check_obb_collision_v3(
+		Vector3 box_center, Basis box_basis, Vector3 half_ext,
+		float min_world_y = -9999.0f, float skin = 0.0006f
+	) const;
+
+	Vector3 compute_obb_pushout_v3(
+		Vector3 box_center, Basis box_basis, Vector3 half_ext,
+		float min_world_y = -9999.0f, float skin = 0.0006f,
+		bool horizontal_only = false
+	) const;
+
+	Dictionary resolve_debris_voxels_world_v3(
+		Vector3 piv_pos, Basis piv_basis, Vector3 half_ext,
+		float frag_scale, PackedInt32Array local_voxels_packed,
+		float skin = 0.0006f
+	) const;
+
+	static float compute_hand_surface_offset_v3(
+		Basis piv_basis, Vector3 half_ext, float frag_scale,
+		PackedInt32Array local_voxels_packed, Vector3 hand_dir,
+		float skin = 0.0006f
+	);
+
+	static Dictionary resolve_debris_pair_v3(
+		Vector3 pos1, Basis b1, Vector3 he1,
+		float fs1, PackedInt32Array vox1_packed,
+		Vector3 pos2, Basis b2, Vector3 he2,
+		float fs2, PackedInt32Array vox2_packed,
+		float skin = 0.0006f
+	);
+
+	static Dictionary analyze_debris_body_v3(
+		PackedInt32Array local_voxels_packed, Vector3i grid_size,
+		float frag_scale, Vector3 half_ext
+	);
+
+	static Dictionary evaluate_ground_balance_v3(
+		Basis b, Vector3 he, Dictionary phys_data
+	);
+
+	Dictionary mine_crater_v3(
+		Vector3 world_hit_pos, int radius_lim, int radius_sq,
+		float base_damage, int max_destroy_voxels = 14
+	);
 
 	void generate_biome1_sector(int chunk_x, int chunk_z, int world_seed);
-	Dictionary raycast_voxel(Vector3 world_origin, Vector3 world_dir, float max_dist) const;
+	Dictionary raycast_voxel(
+		Vector3 world_origin, Vector3 world_dir, float max_dist
+	) const;
 
 	void rebuild_mesh();
 	PackedByteArray get_voxel_ids_buffer() const;
@@ -175,12 +229,4 @@ public:
 	Dictionary update_kint_timer(float delta);
 	Array check_and_extract_disconnected_bodies();
 
-	int64_t get_total_mass_pm() const { return total_mass_pm; }
-	float get_total_mass_kg() const { return (float)total_mass_pm * 0.5f; }
-	Vector3 get_center_of_mass() const { return center_of_mass; }
-	Vector3i get_grid_size() const { return Vector3i(size_x, size_y, size_z); }
-};
-
-} // namespace godot
-
-#endif // CYD_VOXEL_ENGINE_H
+	int64_t g
