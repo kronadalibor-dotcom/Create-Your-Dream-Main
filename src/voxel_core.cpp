@@ -11,11 +11,11 @@ using namespace godot;
 extern float cyd_fast_hash(int x, int y, int z, int seed);
 extern int cyd_get_global_terrain_y(int gx, int gz, int seed);
 
-static const VoxelBody3D* s_last_damaged_body = nullptr;
-static std::vector<int> s_last_destroyed;
-static std::vector<int> s_bfs_stamp;
-static std::vector<int> s_bfs_anchored_stamp;
-static int s_bfs_cur_id = 1;
+static thread_local const VoxelBody3D* s_last_damaged_body = nullptr;
+static thread_local std::vector<int> s_last_destroyed;
+static thread_local std::vector<int> s_bfs_stamp;
+static thread_local std::vector<int> s_bfs_anchored_stamp;
+static thread_local int s_bfs_cur_id = 1;
 static Ref<StandardMaterial3D> s_shared_voxel_material;
 
 static inline Vector3 cyd_b_mul(const Basis& b, const Vector3& v) {
@@ -45,7 +45,7 @@ static inline bool cyd_is_bedrock_or_core(uint8_t pid) {
 	return (pid == 17 || pid == 8 || pid == 56 || pid == 33 || (pid >= 24 && pid <= 31));
 }
 
-VoxelBody3D::VoxelBody3D() {
+VoxelBody3D::VoxelBody3D() : async_generation_busy(false), async_generation_ready(false) {
 	PixelDatabase::init_database();
 	size_x = 64; size_y = 168; size_z = 64; max_filled_y = 0; voxel_scale = 0.1f;
 	min_terrain_y = 0; max_terrain_y = 32; min_mined_y = 999;
@@ -68,7 +68,7 @@ void VoxelBody3D::ensure_render_resources() {
 	if (voxel_material.is_null()) { voxel_material = s_shared_voxel_material; set_material_override(voxel_material); }
 }
 
-void VoxelBody3D::initialize_grid(int p_x, int p_y, int p_z, float p_voxel_scale) {
+void VoxelBody3D::initialize_grid_internal(int p_x, int p_y, int p_z, float p_voxel_scale, bool touch_node_flags) {
 	size_x = CLAMP(p_x, 1, 256); size_y = CLAMP(p_y, 1, 256); size_z = CLAMP(p_z, 1, 256);
 	max_filled_y = 0; min_terrain_y = 0; max_terrain_y = size_y - 1; min_mined_y = 999;
 	high_min_x = 0; high_max_x = size_x - 1; high_min_z = 0; high_max_z = size_z - 1;
@@ -77,7 +77,14 @@ void VoxelBody3D::initialize_grid(int p_x, int p_y, int p_z, float p_voxel_scale
 	voxel_ids.resize(total); voxel_ids.fill(0);
 	voxel_durability.resize(0); voxel_heat.resize(0);
 	is_sleeping = true; ores_generated = false;
-	set_process(false); set_physics_process(false);
+	if (touch_node_flags) {
+		set_process(false);
+		set_physics_process(false);
+	}
+}
+
+void VoxelBody3D::initialize_grid(int p_x, int p_y, int p_z, float p_voxel_scale) {
+	initialize_grid_internal(p_x, p_y, p_z, p_voxel_scale, true);
 }
 
 void VoxelBody3D::sleep_sector() {
@@ -150,25 +157,41 @@ int VoxelBody3D::get_surface_y(int x, int z) const {
 }
 
 bool VoxelBody3D::check_cylinder_collision(Vector3 world_feet_pos, float radius, float height) const {
-	Vector3 local_pos = (world_feet_pos - get_global_position()) / voxel_scale;
-	int min_x = MAX(0, (int)std::floor(local_pos.x - radius / voxel_scale)), max_x = MIN(size_x - 1, (int)std::floor(local_pos.x + radius / voxel_scale));
-	int min_z = MAX(0, (int)std::floor(local_pos.z - radius / voxel_scale)), max_z = MIN(size_z - 1, (int)std::floor(local_pos.z + radius / voxel_scale));
-	int min_y = MAX(0, (int)std::floor(local_pos.y + 0.35f / voxel_scale)), max_y = MIN(MIN(size_y - 1, max_filled_y), (int)std::floor(local_pos.y + height / voxel_scale));
-	float r_vox_sq = (radius / voxel_scale) * (radius / voxel_scale);
+	if (voxel_scale <= 0.0f || voxel_ids.is_empty() || radius <= 0.0f || height <= 0.0f) return false;
+	const Vector3 gp = get_world_origin_safe();
+	const float inv_s = 1.0f / voxel_scale;
+	const Vector3 local_pos = (world_feet_pos - gp) * inv_s;
+	const float r_vox = radius * inv_s;
+	const float top_ly = local_pos.y + height * inv_s;
+	if (top_ly <= 0.0f) return false;
+	const int min_x = MAX(0, (int)std::floor(local_pos.x - r_vox));
+	const int max_x = MIN(size_x - 1, (int)std::floor(local_pos.x + r_vox));
+	const int min_z = MAX(0, (int)std::floor(local_pos.z - r_vox));
+	const int max_z = MIN(size_z - 1, (int)std::floor(local_pos.z + r_vox));
+	const int min_y = MAX(0, (int)std::floor(local_pos.y + 1e-4f));
+	const int max_y = MIN(MIN(size_y - 1, max_filled_y), (int)std::floor(top_ly - 1e-4f));
+	if (min_x > max_x || min_y > max_y || min_z > max_z) return false;
+	const float r_vox_sq = r_vox * r_vox;
 	const uint8_t* ids_r = voxel_ids.ptr();
 	for (int z = min_z; z <= max_z; ++z) {
-		float dz = (z + 0.5f) - local_pos.z;
+		const float cz = CLAMP(local_pos.z, (float)z, (float)(z + 1));
+		const float dz = local_pos.z - cz;
+		const float dz2 = dz * dz;
+		if (dz2 >= r_vox_sq) continue;
 		for (int x = min_x; x <= max_x; ++x) {
-			float dx = (x + 0.5f) - local_pos.x;
-			if (dx * dx + dz * dz > r_vox_sq) continue;
-			for (int y = min_y; y <= max_y; ++y) if (is_solid_voxel_fast(ids_r, x, y, z)) return true;
+			const float cx = CLAMP(local_pos.x, (float)x, (float)(x + 1));
+			const float dx = local_pos.x - cx;
+			if (dx * dx + dz2 >= r_vox_sq) continue;
+			for (int y = min_y; y <= max_y; ++y) {
+				if (is_solid_voxel_fast(ids_r, x, y, z)) return true;
+			}
 		}
 	}
 	return false;
 }
 
 float VoxelBody3D::get_ground_y_near(float world_x, float current_feet_y, float world_z) const {
-	Vector3 gp = get_global_position();
+	Vector3 gp = get_world_origin_safe();
 	int lx = CLAMP((int)std::floor((world_x - gp.x) / voxel_scale), 0, size_x - 1);
 	int lz = CLAMP((int)std::floor((world_z - gp.z) / voxel_scale), 0, size_z - 1);
 	int start_vy = CLAMP((int)std::floor((current_feet_y + 0.35f - gp.y) / voxel_scale), 0, MIN(size_y - 1, max_filled_y));
@@ -187,7 +210,7 @@ float VoxelBody3D::get_ground_y_near(float world_x, float current_feet_y, float 
 }
 
 bool VoxelBody3D::check_obb_collision_v3(Vector3 box_center, Basis box_basis, Vector3 half_ext, float min_world_y, float skin) const {
-	Vector3 gp = get_global_position(), he = half_ext + Vector3(skin, skin, skin);
+	Vector3 gp = get_world_origin_safe(), he = half_ext + Vector3(skin, skin, skin);
 	float wx = std::fabs(box_basis.rows[0].x)*he.x + std::fabs(box_basis.rows[0].y)*he.y + std::fabs(box_basis.rows[0].z)*he.z;
 	float wy = std::fabs(box_basis.rows[1].x)*he.x + std::fabs(box_basis.rows[1].y)*he.y + std::fabs(box_basis.rows[1].z)*he.z;
 	float wz = std::fabs(box_basis.rows[2].x)*he.x + std::fabs(box_basis.rows[2].y)*he.y + std::fabs(box_basis.rows[2].z)*he.z;
@@ -218,7 +241,7 @@ bool VoxelBody3D::check_obb_collision_v3(Vector3 box_center, Basis box_basis, Ve
 }
 
 Vector3 VoxelBody3D::compute_obb_pushout_v3(Vector3 box_center, Basis box_basis, Vector3 half_ext, float min_world_y, float skin, bool horizontal_only) const {
-	Vector3 gp = get_global_position(), he = half_ext + Vector3(skin, skin, skin);
+	Vector3 gp = get_world_origin_safe(), he = half_ext + Vector3(skin, skin, skin);
 	float wx = std::fabs(box_basis.rows[0].x)*he.x + std::fabs(box_basis.rows[0].y)*he.y + std::fabs(box_basis.rows[0].z)*he.z;
 	float wy = std::fabs(box_basis.rows[1].x)*he.x + std::fabs(box_basis.rows[1].y)*he.y + std::fabs(box_basis.rows[1].z)*he.z;
 	float wz = std::fabs(box_basis.rows[2].x)*he.x + std::fabs(box_basis.rows[2].y)*he.y + std::fabs(box_basis.rows[2].z)*he.z;
@@ -280,7 +303,7 @@ Vector3 VoxelBody3D::compute_obb_pushout_v3(Vector3 box_center, Basis box_basis,
 }
 
 Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, float skin) const {
-	Vector3 gp = get_global_position(), cur_pos = piv_pos;
+	Vector3 gp = get_world_origin_safe(), cur_pos = piv_pos;
 	float hr = frag_scale * 0.5f;
 	Vector3 v_ext((std::fabs(piv_basis.rows[0].x)+std::fabs(piv_basis.rows[0].y)+std::fabs(piv_basis.rows[0].z))*hr + skin,
 	              (std::fabs(piv_basis.rows[1].x)+std::fabs(piv_basis.rows[1].y)+std::fabs(piv_basis.rows[1].z))*hr + skin,
@@ -454,7 +477,7 @@ Dictionary VoxelBody3D::evaluate_ground_balance_v3(Basis b, Vector3 he, Dictiona
 }
 
 Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels) {
-	wake_up(); Vector3 gp = get_global_position();
+	wake_up(); Vector3 gp = get_world_origin_safe();
 	int cx = (int)std::floor((world_hit_pos.x - gp.x) / voxel_scale), cy = (int)std::floor((world_hit_pos.y - gp.y) / voxel_scale), cz = (int)std::floor((world_hit_pos.z - gp.z) / voxel_scale);
 	uint8_t* ids_w = voxel_ids.ptrw(); int32_t* dur_w = voxel_durability.ptrw();
 	PackedInt32Array destroyed_voxels; std::vector<int> destroyed_indices;
@@ -554,7 +577,7 @@ Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, in
 
 Dictionary VoxelBody3D::raycast_voxel(Vector3 world_origin, Vector3 world_dir, float max_dist) const {
 	Dictionary res; res["hit"] = false; Vector3 dir = world_dir.normalized(); if (dir.length_squared() < 0.0001f) return res;
-	Vector3 local_start = (world_origin - get_global_position()) / voxel_scale, pos = local_start, step = dir * 0.42f;
+	Vector3 local_start = (world_origin - get_world_origin_safe()) / voxel_scale, pos = local_start, step = dir * 0.42f;
 	int max_steps = (int)((max_dist / voxel_scale) * 2.2f);
 	Vector3i prev_voxel((int)std::floor(pos.x), (int)std::floor(pos.y), (int)std::floor(pos.z));
 	const uint8_t* ids_r = voxel_ids.ptr();
@@ -587,15 +610,33 @@ void VoxelBody3D::recalculate_mass_and_center() {
 	center_of_mass = (total_mass_pm > 0) ? Vector3((float)(sx/total_mass_pm)*voxel_scale, (float)(sy/total_mass_pm)*voxel_scale, (float)(sz/total_mass_pm)*voxel_scale) : Vector3(0,0,0);
 }
 
-void VoxelBody3D::rebuild_mesh() {
-	ensure_render_resources(); voxel_mesh->clear_surfaces();
-	PackedVector3Array vertices, normals; PackedColorArray colors;
+void VoxelBody3D::build_mesh_arrays() {
+	if (size_x <= 0 || size_y <= 0 || size_z <= 0 || voxel_ids.size() < size_x * size_y * size_z) {
+		pending_vertices.resize(0);
+		pending_normals.resize(0);
+		pending_colors.resize(0);
+		return;
+	}
 	const uint8_t* ids_r = voxel_ids.ptr();
 	bool has_dur = (!is_sleeping && voxel_durability.size() == voxel_ids.size());
 	const int32_t* dur_r = has_dur ? voxel_durability.ptr() : nullptr;
-	const float s = voxel_scale; int y_lim = MIN(size_y - 1, max_filled_y);
+	const float s = voxel_scale;
+	int y_lim = MIN(size_y - 1, max_filled_y);
+	if (y_lim < 0) {
+		pending_vertices.resize(0);
+		pending_normals.resize(0);
+		pending_colors.resize(0);
+		return;
+	}
 	int eff_min_y = (min_mined_y < 999) ? MIN(min_terrain_y, min_mined_y) : min_terrain_y;
-	int y_solid_bottom = is_terrain_chunk ? MAX(1, eff_min_y - 2) : 0, surf_band_top = MIN(y_lim, max_terrain_y + 2);
+	int y_solid_bottom = is_terrain_chunk ? MAX(1, eff_min_y - 2) : 0;
+	int surf_band_top = MIN(y_lim, max_terrain_y + 2);
+	std::vector<Vector3> verts_vec;
+	std::vector<Vector3> norms_vec;
+	std::vector<Color> cols_vec;
+	verts_vec.reserve(16384);
+	norms_vec.reserve(16384);
+	cols_vec.reserve(16384);
 	auto get_key = [&](int x, int y, int z, int idx) -> uint16_t {
 		uint8_t id = ids_r[idx]; if (id == 0) return 0;
 		int hp_b = 4; if (has_dur) { int32_t md = PixelDatabase::get_pixel_fast(id).max_durability; hp_b = (md > 0) ? CLAMP((dur_r[idx] * 4) / md, 1, 4) : 4; }
@@ -611,8 +652,9 @@ void VoxelBody3D::rebuild_mesh() {
 		float r = (0.46f + 0.54f * ((float)(key & 7) / 7.0f)) * dir_light; return Color(p.r * r, p.g * r, p.b * r, 1.0f);
 	};
 	auto add_quad = [&](const Vector3& v0, const Vector3& v1, const Vector3& v2, const Vector3& v3, const Vector3& norm, const Color& col) {
-		vertices.push_back(v0); vertices.push_back(v1); vertices.push_back(v2); vertices.push_back(v0); vertices.push_back(v2); vertices.push_back(v3);
-		for (int i = 0; i < 6; ++i) { normals.push_back(norm); colors.push_back(col); }
+		verts_vec.push_back(v0); verts_vec.push_back(v1); verts_vec.push_back(v2);
+		verts_vec.push_back(v0); verts_vec.push_back(v2); verts_vec.push_back(v3);
+		for (int i = 0; i < 6; ++i) { norms_vec.push_back(norm); cols_vec.push_back(col); }
 	};
 	std::vector<uint16_t> mask_xz(size_x * size_z, 0);
 	for (int dir = 0; dir < 2; ++dir) {
@@ -694,7 +736,42 @@ void VoxelBody3D::rebuild_mesh() {
 				}
 		}
 	}
-	if (vertices.size() > 0) { Array sa; sa.resize(Mesh::ARRAY_MAX); sa[Mesh::ARRAY_VERTEX] = vertices; sa[Mesh::ARRAY_NORMAL] = normals; sa[Mesh::ARRAY_COLOR] = colors; voxel_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, sa); }
+	const int64_t vcount = (int64_t)verts_vec.size();
+	pending_vertices.resize(vcount);
+	pending_normals.resize(vcount);
+	pending_colors.resize(vcount);
+	if (vcount > 0) {
+		Vector3* pv = pending_vertices.ptrw();
+		Vector3* pn = pending_normals.ptrw();
+		Color* pc = pending_colors.ptrw();
+		for (int64_t i = 0; i < vcount; ++i) {
+			pv[i] = verts_vec[(size_t)i];
+			pn[i] = norms_vec[(size_t)i];
+			pc[i] = cols_vec[(size_t)i];
+		}
+	}
+}
+
+void VoxelBody3D::commit_mesh_arrays() {
+	ensure_render_resources();
+	voxel_mesh->clear_surfaces();
+	if (pending_vertices.size() > 0) {
+		Array sa;
+		sa.resize(Mesh::ARRAY_MAX);
+		sa[Mesh::ARRAY_VERTEX] = pending_vertices;
+		sa[Mesh::ARRAY_NORMAL] = pending_normals;
+		sa[Mesh::ARRAY_COLOR] = pending_colors;
+		voxel_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, sa);
+	}
+	pending_vertices.resize(0);
+	pending_normals.resize(0);
+	pending_colors.resize(0);
+	async_generation_ready.store(false, std::memory_order_release);
+}
+
+void VoxelBody3D::rebuild_mesh() {
+	build_mesh_arrays();
+	commit_mesh_arrays();
 }
 
 Dictionary VoxelBody3D::apply_impact_damage(Vector3i hit_pos, int contact_radius, int attacker_pixel_id, float impact_speed, float attacker_mass_pm, float k_forma, float damage_scale, int light_level) {
@@ -837,6 +914,7 @@ void VoxelBody3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("sleep_sector"), &VoxelBody3D::sleep_sector);
 	ClassDB::bind_method(D_METHOD("is_sector_sleeping"), &VoxelBody3D::is_sector_sleeping);
 	ClassDB::bind_method(D_METHOD("build_next_tree_archetype"), &VoxelBody3D::build_next_tree_archetype);
+	ClassDB::bind_method(D_METHOD("ensure_tree_archetypes", "target_count"), &VoxelBody3D::ensure_tree_archetypes);
 	ClassDB::bind_method(D_METHOD("get_built_tree_archetypes_count"), &VoxelBody3D::get_built_tree_archetypes_count);
 	ClassDB::bind_method(D_METHOD("refresh_tree_archetype_mesh"), &VoxelBody3D::refresh_tree_archetype_mesh);
 	ClassDB::bind_method(D_METHOD("fill_block", "pixel_id"), &VoxelBody3D::fill_block);
@@ -856,6 +934,11 @@ void VoxelBody3D::_bind_methods() {
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_ground_balance_v3", "b", "he", "phys_data"), &VoxelBody3D::evaluate_ground_balance_v3);
 	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels"), &VoxelBody3D::mine_crater_v3, DEFVAL(14));
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector);
+	ClassDB::bind_method(D_METHOD("generate_biome1_sector_async", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector_async);
+	ClassDB::bind_method(D_METHOD("build_mesh_arrays"), &VoxelBody3D::build_mesh_arrays);
+	ClassDB::bind_method(D_METHOD("commit_mesh_arrays"), &VoxelBody3D::commit_mesh_arrays);
+	ClassDB::bind_method(D_METHOD("is_async_generation_ready"), &VoxelBody3D::is_async_generation_ready);
+	ClassDB::bind_method(D_METHOD("is_async_generation_busy"), &VoxelBody3D::is_async_generation_busy);
 	ClassDB::bind_method(D_METHOD("raycast_voxel", "world_origin", "world_dir", "max_dist"), &VoxelBody3D::raycast_voxel);
 	ClassDB::bind_method(D_METHOD("rebuild_mesh"), &VoxelBody3D::rebuild_mesh);
 	ClassDB::bind_method(D_METHOD("get_voxel_ids_buffer"), &VoxelBody3D::get_voxel_ids_buffer);
