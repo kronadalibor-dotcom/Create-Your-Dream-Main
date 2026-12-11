@@ -9,6 +9,8 @@
 #include <godot_cpp/variant/utility_functions.hpp>
 #include <cstdint>
 #include <vector>
+#include <atomic>
+#include <mutex>
 
 namespace godot {
 
@@ -45,7 +47,7 @@ public:
 class VoxelBody3D : public MeshInstance3D {
 	GDCLASS(VoxelBody3D, MeshInstance3D)
 private:
-	static int built_tree_archetypes_count;
+	static std::atomic<int> built_tree_archetypes_count;
 	int size_x, size_y, size_z, max_filled_y;
 	int min_terrain_y, max_terrain_y, min_mined_y;
 	int high_min_x, high_max_x, high_min_z, high_max_z;
@@ -54,6 +56,10 @@ private:
 	float voxel_scale, kint_stored_damage, kint_timer;
 	PackedByteArray voxel_ids;
 	PackedInt32Array voxel_durability, voxel_heat;
+	PackedVector3Array pending_vertices, pending_normals;
+	PackedColorArray pending_colors;
+	std::atomic<bool> async_generation_busy;
+	std::atomic<bool> async_generation_ready;
 	int64_t total_mass_pm;
 	Vector3 center_of_mass;
 	Ref<ArrayMesh> voxel_mesh;
@@ -68,7 +74,12 @@ private:
 		uint8_t pid = ids_r[get_index(x, y, z)];
 		return (pid != 0 && pid != 52 && pid != 54 && pid != 55);
 	}
+	inline Vector3 get_world_origin_safe() const {
+		return is_inside_tree() ? get_global_position() : get_position();
+	}
 	void ensure_render_resources();
+	void initialize_grid_internal(int p_x, int p_y, int p_z, float p_voxel_scale, bool touch_node_flags);
+	void generate_biome1_voxels_internal(int chunk_x, int chunk_z, int world_seed);
 	static void build_single_tree_archetype(int archetype_idx);
 	void stamp_cached_tree_in_sector(int gx_min, int gz_min, int tree_gx, int tree_gz, int tree_base_y, int arch_id);
 protected:
@@ -81,7 +92,8 @@ public:
 	void sleep_sector();
 	bool is_sector_sleeping() const { return is_sleeping; }
 	int build_next_tree_archetype();
-	int get_built_tree_archetypes_count() const { return built_tree_archetypes_count; }
+	int ensure_tree_archetypes(int target_count);
+	int get_built_tree_archetypes_count() const { return built_tree_archetypes_count.load(std::memory_order_acquire); }
 	void refresh_tree_archetype_mesh() {}
 	void fill_block(int p_pixel_id);
 	void fill_box(Vector3i p_min, Vector3i p_max, int p_pixel_id);
@@ -102,6 +114,11 @@ public:
 	Dictionary mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels = 14);
 
 	void generate_biome1_sector(int chunk_x, int chunk_z, int world_seed);
+	void generate_biome1_sector_async(int chunk_x, int chunk_z, int world_seed);
+	void build_mesh_arrays();
+	void commit_mesh_arrays();
+	bool is_async_generation_ready() const { return async_generation_ready.load(std::memory_order_acquire); }
+	bool is_async_generation_busy() const { return async_generation_busy.load(std::memory_order_acquire); }
 	Dictionary raycast_voxel(Vector3 world_origin, Vector3 world_dir, float max_dist) const;
 	void rebuild_mesh();
 	PackedByteArray get_voxel_ids_buffer() const;
