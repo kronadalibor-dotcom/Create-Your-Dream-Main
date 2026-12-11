@@ -1,3 +1,4 @@
+
 #include "example_class.h"
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/base_material3d.hpp>
@@ -497,7 +498,8 @@ Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, in
 				if (dur_w[idx] <= 0) {
 					destroyed_voxels.push_back(chunk_gx_origin + vx); destroyed_voxels.push_back(vy); destroyed_voxels.push_back(chunk_gz_origin + vz); destroyed_voxels.push_back(pid);
 					destroyed_indices.push_back(idx); ids_w[idx] = 0; dur_w[idx] = 0;
-					if (vy < min_dest_y) min_dest_y = vy; if (vy < min_mined_y) min_mined_y = vy;
+					if (vy < min_dest_y) min_dest_y = vy;
+					if (vy < min_mined_y) min_mined_y = vy;
 					if ((int)destroyed_indices.size() >= max_destroy_voxels) break;
 				}
 			}
@@ -628,15 +630,17 @@ void VoxelBody3D::build_mesh_arrays() {
 		pending_colors.resize(0);
 		return;
 	}
+	const int y_stride = size_x;
+	const int z_stride = size_x * size_y;
 	int eff_min_y = (min_mined_y < 999) ? MIN(min_terrain_y, min_mined_y) : min_terrain_y;
 	int y_solid_bottom = is_terrain_chunk ? MAX(1, eff_min_y - 2) : 0;
 	int surf_band_top = MIN(y_lim, max_terrain_y + 2);
-	std::vector<Vector3> verts_vec;
-	std::vector<Vector3> norms_vec;
-	std::vector<Color> cols_vec;
-	verts_vec.reserve(16384);
-	norms_vec.reserve(16384);
-	cols_vec.reserve(16384);
+	struct MeshQuad {
+		Vector3 v0, v1, v2, v3, norm;
+		Color col;
+	};
+	std::vector<MeshQuad> quads;
+	quads.reserve(is_terrain_chunk ? 32768 : 1536);
 	auto get_key = [&](int x, int y, int z, int idx) -> uint16_t {
 		uint8_t id = ids_r[idx]; if (id == 0) return 0;
 		int hp_b = 4; if (has_dur) { int32_t md = PixelDatabase::get_pixel_fast(id).max_durability; hp_b = (md > 0) ? CLAMP((dur_r[idx] * 4) / md, 1, 4) : 4; }
@@ -644,7 +648,7 @@ void VoxelBody3D::build_mesh_arrays() {
 		if (id == 34 || id == 33 || id == 36) grain = (int)(cyd_fast_hash(x, y / 3, z, 11) * 3.0f);
 		else if (id == 35) grain = (int)(cyd_fast_hash(x >> 2, y >> 2, z >> 2, 17) * 2.0f);
 		else if (id == 51 || id == 1 || id == 17) grain = (int)(cyd_fast_hash(x >> 3, y >> 2, z >> 3, 17) * 2.0f);
-		if (y + 1 < size_y && (ids_r[get_index(MIN(size_x-1,x+1), y+1, z)] != 0 || ids_r[get_index(x, y+1, MIN(size_z-1,z+1))] != 0)) grain = MAX(0, grain - 1);
+		if (y + 1 < size_y && (ids_r[idx + y_stride + (x + 1 < size_x ? 1 : 0)] != 0 || ids_r[idx + y_stride + (z + 1 < size_z ? z_stride : 0)] != 0)) grain = MAX(0, grain - 1);
 		return ((uint16_t)id << 3) | (uint16_t)CLAMP(hp_b * 2 + grain - 2, 1, 7);
 	};
 	auto key_to_color = [&](uint16_t key, float dir_light) -> Color {
@@ -652,23 +656,25 @@ void VoxelBody3D::build_mesh_arrays() {
 		float r = (0.46f + 0.54f * ((float)(key & 7) / 7.0f)) * dir_light; return Color(p.r * r, p.g * r, p.b * r, 1.0f);
 	};
 	auto add_quad = [&](const Vector3& v0, const Vector3& v1, const Vector3& v2, const Vector3& v3, const Vector3& norm, const Color& col) {
-		verts_vec.push_back(v0); verts_vec.push_back(v1); verts_vec.push_back(v2);
-		verts_vec.push_back(v0); verts_vec.push_back(v2); verts_vec.push_back(v3);
-		for (int i = 0; i < 6; ++i) { norms_vec.push_back(norm); cols_vec.push_back(col); }
+		quads.push_back(MeshQuad{v0, v1, v2, v3, norm, col});
 	};
 	std::vector<uint16_t> mask_xz(size_x * size_z, 0);
 	for (int dir = 0; dir < 2; ++dir) {
 		int dy = (dir == 0) ? 1 : -1; float dl = (dir == 0) ? 0.96f : 0.45f;
+		int y_off = dy * y_stride;
 		for (int y = y_solid_bottom; y <= y_lim; ++y) {
 			int x0_b = 0, x1_b = size_x - 1, z0_b = 0, z1_b = size_z - 1;
 			if (is_terrain_chunk && y > surf_band_top) { if (high_max_x < high_min_x) break; x0_b = MAX(0, high_min_x); x1_b = MIN(size_x - 1, high_max_x); z0_b = MAX(0, high_min_z); z1_b = MIN(size_z - 1, high_max_z); }
-			bool any = false;
-			for (int z = z0_b; z <= z1_b; ++z)
+			bool any = false, y_bound_edge = (y + dy < 0 || y + dy >= size_y);
+			for (int z = z0_b; z <= z1_b; ++z) {
+				int idx_row = y * y_stride + z * z_stride;
+				int mask_row = z * size_x;
 				for (int x = x0_b; x <= x1_b; ++x) {
-					int idx = get_index(x, y, z); uint16_t k = 0;
-					if (ids_r[idx] != 0 && (y + dy < 0 || y + dy >= size_y || ids_r[get_index(x, y + dy, z)] == 0)) { k = get_key(x, y, z, idx); any = true; }
-					mask_xz[x + z * size_x] = k;
+					int idx = idx_row + x; uint16_t k = 0;
+					if (ids_r[idx] != 0 && (y_bound_edge || ids_r[idx + y_off] == 0)) { k = get_key(x, y, z, idx); any = true; }
+					mask_xz[x + mask_row] = k;
 				}
+			}
 			if (!any) continue;
 			for (int z = z0_b; z <= z1_b; ++z)
 				for (int x = x0_b; x <= x1_b; ++x) {
@@ -685,23 +691,33 @@ void VoxelBody3D::build_mesh_arrays() {
 	int y_count = y_lim + 1; std::vector<uint16_t> mask_xy(size_x * y_count, 0);
 	for (int dir = 0; dir < 2; ++dir) {
 		int dz_s = (dir == 0) ? 1 : -1; float dl = (dir == 0) ? 0.85f : 0.66f;
+		int z_off = dz_s * z_stride;
 		for (int z = 0; z < size_z; ++z) {
-			bool any = false, at_border = (z + dz_s < 0 || z + dz_s >= size_z);
+			bool at_border = (z + dz_s < 0 || z + dz_s >= size_z);
 			int z_ylim = (is_terrain_chunk && (z < high_min_z - 1 || z > high_max_z + 1)) ? surf_band_top : y_lim;
+			int min_act_y = z_ylim + 1, max_act_y = -1;
 			for (int x = 0; x < size_x; ++x) {
+				int col_ylim = (is_terrain_chunk && (x < high_min_x - 1 || x > high_max_x + 1 || z < high_min_z - 1 || z > high_max_z + 1)) ? surf_band_top : z_ylim;
 				int neighbor_surf_y = (is_terrain_chunk && at_border) ? cyd_get_global_terrain_y(chunk_gx_origin + x, chunk_gz_origin + z + dz_s, cached_world_seed) : -1;
-				for (int y = y_solid_bottom; y <= z_ylim; ++y) {
-					int idx = get_index(x, y, z); uint16_t k = 0;
-					if (ids_r[idx] != 0) { bool exposed = at_border ? (y > neighbor_surf_y || y >= min_mined_y - 1) : (ids_r[get_index(x, y, z + dz_s)] == 0); if (exposed) { k = get_key(x, y, z, idx); any = true; } }
-					mask_xy[x + y * size_x] = k;
+				int base_xz = x + z * z_stride;
+				for (int y = y_solid_bottom; y <= col_ylim; ++y) {
+					int idx = base_xz + y * y_stride;
+					if (ids_r[idx] != 0) {
+						bool exposed = at_border ? (y > neighbor_surf_y || y >= min_mined_y - 1) : (ids_r[idx + z_off] == 0);
+						if (exposed) {
+							mask_xy[x + y * size_x] = get_key(x, y, z, idx);
+							if (y < min_act_y) min_act_y = y;
+							if (y > max_act_y) max_act_y = y;
+						}
+					}
 				}
 			}
-			if (!any) continue;
-			for (int y = y_solid_bottom; y <= z_ylim; ++y)
+			if (max_act_y < min_act_y) continue;
+			for (int y = min_act_y; y <= max_act_y; ++y)
 				for (int x = 0; x < size_x; ++x) {
 					uint16_t k = mask_xy[x + y * size_x]; if (k == 0) continue;
 					int w = 1; while (x + w < size_x && mask_xy[(x + w) + y * size_x] == k) w++;
-					int h = 1; while (y + h <= z_ylim) { bool ok = true; for (int kx = 0; kx < w; ++kx) if (mask_xy[(x + kx) + (y + h) * size_x] != k) { ok = false; break; } if (!ok) break; h++; }
+					int h = 1; while (y + h <= max_act_y) { bool ok = true; for (int kx = 0; kx < w; ++kx) if (mask_xy[(x + kx) + (y + h) * size_x] != k) { ok = false; break; } if (!ok) break; h++; }
 					for (int dy = 0; dy < h; ++dy) for (int dx = 0; dx < w; ++dx) mask_xy[(x + dx) + (y + dy) * size_x] = 0;
 					float x0 = x * s, x1 = (x + w) * s, y0 = y * s, y1 = (y + h) * s, zf = (dir == 0 ? (z + 1) : z) * s; Color col = key_to_color(k, dl);
 					if (dir == 0) add_quad(Vector3(x0, y0, zf), Vector3(x0, y1, zf), Vector3(x1, y1, zf), Vector3(x1, y0, zf), Vector3(0, 0, 1), col);
@@ -713,22 +729,31 @@ void VoxelBody3D::build_mesh_arrays() {
 	for (int dir = 0; dir < 2; ++dir) {
 		int dx_s = (dir == 0) ? 1 : -1; float dl = (dir == 0) ? 0.78f : 0.72f;
 		for (int x = 0; x < size_x; ++x) {
-			bool any = false, at_border = (x + dx_s < 0 || x + dx_s >= size_x);
+			bool at_border = (x + dx_s < 0 || x + dx_s >= size_x);
 			int x_ylim = (is_terrain_chunk && (x < high_min_x - 1 || x > high_max_x + 1)) ? surf_band_top : y_lim;
+			int min_act_y = x_ylim + 1, max_act_y = -1;
 			for (int z = 0; z < size_z; ++z) {
+				int col_ylim = (is_terrain_chunk && (z < high_min_z - 1 || z > high_max_z + 1 || x < high_min_x - 1 || x > high_max_x + 1)) ? surf_band_top : x_ylim;
 				int neighbor_surf_y = (is_terrain_chunk && at_border) ? cyd_get_global_terrain_y(chunk_gx_origin + x + dx_s, chunk_gz_origin + z, cached_world_seed) : -1;
-				for (int y = y_solid_bottom; y <= x_ylim; ++y) {
-					int idx = get_index(x, y, z); uint16_t k = 0;
-					if (ids_r[idx] != 0) { bool exposed = at_border ? (y > neighbor_surf_y || y >= min_mined_y - 1) : (ids_r[get_index(x + dx_s, y, z)] == 0); if (exposed) { k = get_key(x, y, z, idx); any = true; } }
-					mask_zy[z + y * size_z] = k;
+				int base_xz = x + z * z_stride;
+				for (int y = y_solid_bottom; y <= col_ylim; ++y) {
+					int idx = base_xz + y * y_stride;
+					if (ids_r[idx] != 0) {
+						bool exposed = at_border ? (y > neighbor_surf_y || y >= min_mined_y - 1) : (ids_r[idx + dx_s] == 0);
+						if (exposed) {
+							mask_zy[z + y * size_z] = get_key(x, y, z, idx);
+							if (y < min_act_y) min_act_y = y;
+							if (y > max_act_y) max_act_y = y;
+						}
+					}
 				}
 			}
-			if (!any) continue;
-			for (int y = y_solid_bottom; y <= x_ylim; ++y)
+			if (max_act_y < min_act_y) continue;
+			for (int y = min_act_y; y <= max_act_y; ++y)
 				for (int z = 0; z < size_z; ++z) {
 					uint16_t k = mask_zy[z + y * size_z]; if (k == 0) continue;
 					int w = 1; while (z + w < size_z && mask_zy[(z + w) + y * size_z] == k) w++;
-					int h = 1; while (y + h <= x_ylim) { bool ok = true; for (int kz = 0; kz < w; ++kz) if (mask_zy[(z + kz) + (y + h) * size_z] != k) { ok = false; break; } if (!ok) break; h++; }
+					int h = 1; while (y + h <= max_act_y) { bool ok = true; for (int kz = 0; kz < w; ++kz) if (mask_zy[(z + kz) + (y + h) * size_z] != k) { ok = false; break; } if (!ok) break; h++; }
 					for (int dy = 0; dy < h; ++dy) for (int dz = 0; dz < w; ++dz) mask_zy[(z + dz) + (y + dy) * size_z] = 0;
 					float z0 = z * s, z1 = (z + w) * s, y0 = y * s, y1 = (y + h) * s, xf = (dir == 0 ? (x + 1) : x) * s; Color col = key_to_color(k, dl);
 					if (dir == 0) add_quad(Vector3(xf, y0, z1), Vector3(xf, y1, z1), Vector3(xf, y1, z0), Vector3(xf, y0, z0), Vector3(1, 0, 0), col);
@@ -736,7 +761,8 @@ void VoxelBody3D::build_mesh_arrays() {
 				}
 		}
 	}
-	const int64_t vcount = (int64_t)verts_vec.size();
+	const int64_t qcount = (int64_t)quads.size();
+	const int64_t vcount = qcount * 6;
 	pending_vertices.resize(vcount);
 	pending_normals.resize(vcount);
 	pending_colors.resize(vcount);
@@ -744,10 +770,15 @@ void VoxelBody3D::build_mesh_arrays() {
 		Vector3* pv = pending_vertices.ptrw();
 		Vector3* pn = pending_normals.ptrw();
 		Color* pc = pending_colors.ptrw();
-		for (int64_t i = 0; i < vcount; ++i) {
-			pv[i] = verts_vec[(size_t)i];
-			pn[i] = norms_vec[(size_t)i];
-			pc[i] = cols_vec[(size_t)i];
+		for (int64_t qi = 0; qi < qcount; ++qi) {
+			const MeshQuad& q = quads[(size_t)qi];
+			int64_t b = qi * 6;
+			pv[b + 0] = q.v0; pv[b + 1] = q.v1; pv[b + 2] = q.v2;
+			pv[b + 3] = q.v0; pv[b + 4] = q.v2; pv[b + 5] = q.v3;
+			for (int j = 0; j < 6; ++j) {
+				pn[b + j] = q.norm;
+				pc[b + j] = q.col;
+			}
 		}
 	}
 }
@@ -818,7 +849,9 @@ Dictionary VoxelBody3D::apply_impact_damage(Vector3i hit_pos, int contact_radius
 			dur_w[idx] -= (int32_t)std::round(net_dmg); damaged_count++;
 			if (dur_w[idx] <= 0) {
 				if (attacker_pixel_id == 29 && tp.max_durability < attacker_max_dur) { kint_stored_damage = (float)(attacker_max_dur - tp.max_durability); kint_timer = 5.0f; max_recoil = 0.0f; }
-				if (tid == 68 || tid == 69) instakill = true; if (tid == 76) bleeding = true; if (tid == 94) jap_severed = true;
+				if (tid == 68 || tid == 69) instakill = true;
+				if (tid == 76) bleeding = true;
+				if (tid == 94) jap_severed = true;
 				int vy = (idx / size_x) % size_y; if (is_terrain_chunk && vy < min_mined_y) min_mined_y = vy;
 				ids_w[idx] = 0; dur_w[idx] = 0; destroyed_count++; s_last_destroyed.push_back(idx);
 			}
@@ -935,6 +968,9 @@ void VoxelBody3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels"), &VoxelBody3D::mine_crater_v3, DEFVAL(14));
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector);
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector_async", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector_async);
+	ClassDB::bind_method(D_METHOD("set_world_seed", "world_seed"), &VoxelBody3D::set_world_seed);
+	ClassDB::bind_method(D_METHOD("generate_distant_horizon_mesh", "center_wx", "center_wz", "inner_radius"), &VoxelBody3D::generate_distant_horizon_mesh);
+	ClassDB::bind_method(D_METHOD("generate_distant_horizon_mesh_async", "center_wx", "center_wz", "inner_radius"), &VoxelBody3D::generate_distant_horizon_mesh_async);
 	ClassDB::bind_method(D_METHOD("build_mesh_arrays"), &VoxelBody3D::build_mesh_arrays);
 	ClassDB::bind_method(D_METHOD("commit_mesh_arrays"), &VoxelBody3D::commit_mesh_arrays);
 	ClassDB::bind_method(D_METHOD("is_async_generation_ready"), &VoxelBody3D::is_async_generation_ready);
