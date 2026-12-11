@@ -1,15 +1,17 @@
 #include "example_class.h"
+#include <mutex>
 
 using namespace godot;
 
 PixelProperties PixelDatabase::pixels[131];
 bool PixelDatabase::initialized = false;
+static std::once_flag s_pixel_db_once;
 
 PixelDatabase::PixelDatabase() { init_database(); }
 PixelDatabase::~PixelDatabase() {}
 
 void PixelDatabase::init_database() {
-	if (initialized) return;
+	std::call_once(s_pixel_db_once, []() {
 	pixels[0]={0,"Levego",0,0,0,0,0,0,0,0,0,0,-1,-9999,-9999,0,0,100,0.0f,0.0f,0.0f};
 	pixels[1]={1,"Humusz",0,5,12,4,5,1,18,10,6,12,250,-9999,-9999,8,5,10,0.30f,0.20f,0.12f}; pixels[2]={2,"Erdotalaj",0,6,15,5,6,1,19,12,8,13,280,-9999,-9999,9,6,14,0.20f,0.14f,0.09f};
 	pixels[3]={3,"MocsariFold",0,7,18,6,8,1,22,14,9,16,-1,-9999,-9999,6,10,25,0.18f,0.20f,0.18f}; pixels[4]={4,"VizesIszap",0,5,16,4,12,2,25,12,7,20,-1,-9999,-9999,4,18,86,0.25f,0.23f,0.19f};
@@ -77,10 +79,11 @@ void PixelDatabase::init_database() {
 	pixels[127]={127,"Evezotoll",1,6,18,5,45,20,2,12,8,3,200,-9999,-9999,4,0,45,0.38f,0.30f,0.24f}; pixels[128]={128,"Kitin",2,44,115,48,16,12,16,60,42,9,320,-9999,-9999,28,0,42,0.26f,0.22f,0.20f};
 	pixels[129]={129,"TarantulaKitin",2,40,105,42,20,10,15,55,38,8,280,-9999,-9999,15,0,25,0.18f,0.15f,0.14f}; pixels[130]={130,"Tojas",0,8,12,14,2,4,12,10,6,14,-1,-9999,-9999,22,2,35,0.96f,0.92f,0.82f};
 	initialized = true;
+	});
 }
 
 const PixelProperties& PixelDatabase::get_pixel_fast(uint8_t p_id) {
-	if (!initialized) init_database();
+	init_database();
 	return (p_id <= 130) ? pixels[p_id] : pixels[0];
 }
 
