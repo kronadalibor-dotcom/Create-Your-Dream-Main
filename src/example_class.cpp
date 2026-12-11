@@ -306,3 +306,219 @@ void VoxelBody3D::generate_biome1_sector_async(int chunk_x, int chunk_z, int wor
 	async_generation_ready.store(true, std::memory_order_release);
 	async_generation_busy.store(false, std::memory_order_release);
 }
+
+static inline float cyd_value_noise_2d(float x, float z, int seed) {
+	int ix = (int)std::floor(x), iz = (int)std::floor(z);
+	float fx = x - ix, fz = z - iz;
+	fx = fx * fx * (3.0f - 2.0f * fx);
+	fz = fz * fz * (3.0f - 2.0f * fz);
+	float h00 = cyd_fast_hash(ix, 0, iz, seed);
+	float h10 = cyd_fast_hash(ix + 1, 0, iz, seed);
+	float h01 = cyd_fast_hash(ix, 0, iz + 1, seed);
+	float h11 = cyd_fast_hash(ix + 1, 0, iz + 1, seed);
+	float nx0 = h00 + (h10 - h00) * fx;
+	float nx1 = h01 + (h11 - h01) * fx;
+	return nx0 + (nx1 - nx0) * fz;
+}
+
+static inline float cyd_biome1_height_world(float wx, float wz, float vs, int seed, float& out_canopy, float& out_slope_factor) {
+	float inv_s = (vs > 0.001f) ? (1.0f / vs) : 10.0f;
+	float gx = wx * inv_s;
+	float gz = wz * inv_s;
+	float base_und = cyd_value_noise_2d(gx * 0.007f, gz * 0.007f, seed + 101) * 9.0f;
+	float detail = cyd_value_noise_2d(gx * 0.022f, gz * 0.022f, seed + 202) * 2.5f;
+	float hill_n = cyd_value_noise_2d(gx * 0.0026f, gz * 0.0026f, seed);
+	float hill_h = 0.0f;
+	if (hill_n > 0.34f) {
+		float t = CLAMP((hill_n - 0.34f) / 0.66f, 0.0f, 1.0f);
+		t = t * t * (3.0f - 2.0f * t);
+		hill_h = t * 52.0f;
+	}
+	float terrain_vox = CLAMP(10.0f + base_und + detail + hill_h, 7.0f, 74.0f);
+	float meadow_n = cyd_value_noise_2d(gx * 0.0022f, gz * 0.0022f, seed + 777);
+	float forest_d = cyd_value_noise_2d(wx * 0.045f, wz * 0.045f, seed + 515);
+	float canopy = 0.0f;
+	if (meadow_n >= 0.35f && forest_d > 0.42f) {
+		float f_t = CLAMP((forest_d - 0.42f) / 0.58f, 0.0f, 1.0f);
+		float clump = cyd_value_noise_2d(wx * 0.14f, wz * 0.14f, seed + 616);
+		if (clump > 0.36f) {
+			canopy = (2.6f + 3.8f * clump) * f_t;
+		}
+	}
+	out_canopy = canopy;
+	out_slope_factor = hill_h / 52.0f;
+	return (terrain_vox + 1.0f) * vs + canopy;
+}
+
+static void build_distant_horizon_arrays_internal(
+		float center_wx, float center_wz, float inner_radius, float voxel_scale, int world_seed,
+		PackedVector3Array& out_v, PackedVector3Array& out_n, PackedColorArray& out_c) {
+	const float vs = (voxel_scale > 0.001f) ? voxel_scale : 0.1f;
+	std::vector<Vector3> verts;
+	std::vector<Vector3> norms;
+	std::vector<Color> cols;
+	verts.reserve(180000);
+	norms.reserve(180000);
+	cols.reserve(180000);
+
+	auto push_tri = [&](const Vector3& a, const Vector3& b, const Vector3& c, const Vector3& n, const Color& ca, const Color& cb, const Color& cc) {
+		verts.push_back(a); verts.push_back(b); verts.push_back(c);
+		norms.push_back(n); norms.push_back(n); norms.push_back(n);
+		cols.push_back(ca); cols.push_back(cb); cols.push_back(cc);
+	};
+
+	auto sample_horizon_pt = [&](float wx, float wz, float r_dist, float y_bias, Color& out_col) -> float {
+		float canopy = 0.0f, slope_f = 0.0f;
+		float h = cyd_biome1_height_world(wx, wz, vs, world_seed, canopy, slope_f);
+		// Blend distant mountain silhouettes smoothly beyond 360m so 2.2 km skyline has depth
+		if (r_dist > 360.0f) {
+			float far_w = CLAMP((r_dist - 360.0f) / 380.0f, 0.0f, 1.0f);
+			float macro_r = cyd_value_noise_2d(wx * 0.0018f, wz * 0.0018f, world_seed + 881);
+			if (macro_r > 0.42f) {
+				float rt = (macro_r - 0.42f) / 0.58f;
+				h += rt * rt * 28.0f * far_w;
+				slope_f = CLAMP(slope_f + rt * far_w * 0.65f, 0.0f, 1.0f);
+			}
+		}
+		const PixelProperties& p_grass = PixelDatabase::get_pixel_fast(51);
+		const PixelProperties& p_leaf = PixelDatabase::get_pixel_fast(35);
+		const PixelProperties& p_stone = PixelDatabase::get_pixel_fast(17);
+		float shade = 0.88f + 0.12f * cyd_value_noise_2d(wx * 0.06f, wz * 0.06f, world_seed + 313);
+		Color base(p_grass.r, p_grass.g, p_grass.b, 1.0f);
+		if (canopy > 0.8f) {
+			float lt = CLAMP(canopy / 4.5f, 0.0f, 1.0f);
+			Color leaf(p_leaf.r * 0.92f, p_leaf.g * 0.96f, p_leaf.b * 0.92f, 1.0f);
+			base = base.lerp(leaf, lt);
+		} else if (slope_f > 0.68f) {
+			float st = CLAMP((slope_f - 0.68f) / 0.32f, 0.0f, 0.78f);
+			Color stone(p_stone.r, p_stone.g, p_stone.b, 1.0f);
+			base = base.lerp(stone, st);
+		}
+		out_col = Color(base.r * shade, base.g * shade, base.b * shade, 1.0f);
+		return h + y_bias;
+	};
+
+	auto append_annular_ring = [&](float r_min, float r_max, float step, float y_bias, float skirt_drop) {
+		float snap_cx = std::floor(center_wx / step) * step;
+		float snap_cz = std::floor(center_wz / step) * step;
+		int half_cells = (int)std::ceil(r_max / step) + 1;
+		int grid_w = half_cells * 2 + 1;
+		std::vector<float> h_grid((size_t)grid_w * (size_t)grid_w, 0.0f);
+		std::vector<Color> c_grid((size_t)grid_w * (size_t)grid_w);
+		std::vector<uint8_t> in_grid((size_t)grid_w * (size_t)grid_w, 0);
+
+		float r_min_pad = MAX(0.0f, r_min - step * 1.45f);
+		float r_max_pad = r_max + step * 1.45f;
+		float r_min_pad_sq = r_min_pad * r_min_pad;
+		float r_max_pad_sq = r_max_pad * r_max_pad;
+
+		for (int iz = -half_cells; iz <= half_cells; ++iz) {
+			float wz = snap_cz + iz * step;
+			float dz = wz - center_wz;
+			float dz2 = dz * dz;
+			for (int ix = -half_cells; ix <= half_cells; ++ix) {
+				float wx = snap_cx + ix * step;
+				float dx = wx - center_wx;
+				float d2 = dx * dx + dz2;
+				if (d2 < r_min_pad_sq || d2 > r_max_pad_sq) continue;
+				size_t gi = (size_t)(iz + half_cells) * (size_t)grid_w + (size_t)(ix + half_cells);
+				float r_dist = std::sqrt(d2);
+				h_grid[gi] = sample_horizon_pt(wx, wz, r_dist, y_bias, c_grid[gi]);
+				in_grid[gi] = 1;
+			}
+		}
+
+		float r_min_sq = r_min * r_min;
+		float r_max_sq = r_max * r_max;
+		const Color skirt_col(0.24f, 0.28f, 0.22f, 1.0f);
+		for (int iz = -half_cells; iz < half_cells; ++iz) {
+			float z0 = snap_cz + iz * step, z1 = z0 + step;
+			float czm = (z0 + z1) * 0.5f - center_wz;
+			for (int ix = -half_cells; ix < half_cells; ++ix) {
+				float x0 = snap_cx + ix * step, x1 = x0 + step;
+				float cxm = (x0 + x1) * 0.5f - center_wx;
+				float d2 = cxm * cxm + czm * czm;
+				if (d2 < r_min_sq || d2 > r_max_sq) continue;
+
+				size_t i00 = (size_t)(iz + half_cells) * (size_t)grid_w + (size_t)(ix + half_cells);
+				size_t i10 = i00 + 1;
+				size_t i01 = i00 + (size_t)grid_w;
+				size_t i11 = i01 + 1;
+				if (!in_grid[i00] || !in_grid[i10] || !in_grid[i01] || !in_grid[i11]) continue;
+
+				Vector3 p00(x0, h_grid[i00], z0);
+				Vector3 p10(x1, h_grid[i10], z0);
+				Vector3 p01(x0, h_grid[i01], z1);
+				Vector3 p11(x1, h_grid[i11], z1);
+
+				Vector3 n0 = (p01 - p00).cross(p10 - p00);
+				if (n0.y < 0.0f) n0 = -n0;
+				if (n0.length_squared() < 1e-6f) n0 = Vector3(0, 1, 0);
+				else n0 = n0.normalized();
+
+				Vector3 n1 = (p01 - p11).cross(p10 - p11);
+				if (n1.y < 0.0f) n1 = -n1;
+				if (n1.length_squared() < 1e-6f) n1 = Vector3(0, 1, 0);
+				else n1 = n1.normalized();
+
+				push_tri(p00, p10, p01, n0, c_grid[i00], c_grid[i10], c_grid[i01]);
+				push_tri(p10, p11, p01, n1, c_grid[i10], c_grid[i11], c_grid[i01]);
+
+				// Vertical skirt along inner/outer ring rims to guarantee zero cracks
+				bool near_inner = (d2 < (r_min + step * 1.25f) * (r_min + step * 1.25f));
+				bool near_outer = (d2 > (r_max - step * 1.25f) * (r_max - step * 1.25f));
+				if (near_inner || near_outer) {
+					Vector3 d00 = p00 - Vector3(0, skirt_drop, 0);
+					Vector3 d10 = p10 - Vector3(0, skirt_drop, 0);
+					Vector3 d01 = p01 - Vector3(0, skirt_drop, 0);
+					Vector3 d11 = p11 - Vector3(0, skirt_drop, 0);
+					Vector3 sn = near_outer ? Vector3(cxm, 0, czm).normalized() : -Vector3(cxm, 0, czm).normalized();
+					push_tri(p00, d00, p10, sn, c_grid[i00], skirt_col, c_grid[i10]);
+					push_tri(p10, d00, d10, sn, c_grid[i10], skirt_col, skirt_col);
+					push_tri(p01, p11, d01, sn, c_grid[i01], c_grid[i11], skirt_col);
+					push_tri(p11, d11, d01, sn, c_grid[i11], skirt_col, skirt_col);
+				}
+			}
+		}
+	};
+
+	// Ring 2 (Mid-LOD): 4.8m grid cells out to 420m with -0.22m transition bias so zero z-fighting with Ring 1
+	float r2_min = MAX(inner_radius - 8.0f, 68.0f);
+	append_annular_ring(r2_min, 420.0f, 4.8f, -0.22f, 4.5f);
+
+	// Ring 3 (Far-Horizon Macro-LOD): 24.0m grid cells from 408m to 2200m in the same single draw call
+	append_annular_ring(408.0f, 2200.0f, 24.0f, -0.45f, 9.0f);
+
+	const int64_t vc = (int64_t)verts.size();
+	out_v.resize(vc);
+	out_n.resize(vc);
+	out_c.resize(vc);
+	if (vc > 0) {
+		Vector3* pv = out_v.ptrw();
+		Vector3* pn = out_n.ptrw();
+		Color* pc = out_c.ptrw();
+		for (int64_t i = 0; i < vc; ++i) {
+			pv[i] = verts[(size_t)i];
+			pn[i] = norms[(size_t)i];
+			pc[i] = cols[(size_t)i];
+		}
+	}
+}
+
+void VoxelBody3D::generate_distant_horizon_mesh_async(float center_wx, float center_wz, float inner_radius) {
+	async_generation_ready.store(false, std::memory_order_release);
+	async_generation_busy.store(true, std::memory_order_release);
+	build_distant_horizon_arrays_internal(
+		center_wx, center_wz, inner_radius, voxel_scale, cached_world_seed,
+		pending_vertices, pending_normals, pending_colors
+	);
+	is_sleeping = true;
+	async_generation_ready.store(true, std::memory_order_release);
+	async_generation_busy.store(false, std::memory_order_release);
+}
+
+void VoxelBody3D::generate_distant_horizon_mesh(float center_wx, float center_wz, float inner_radius) {
+	generate_distant_horizon_mesh_async(center_wx, center_wz, inner_radius);
+	commit_mesh_arrays();
+}
+
