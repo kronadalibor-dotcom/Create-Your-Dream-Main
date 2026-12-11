@@ -14,6 +14,7 @@ void initialize_gdextension_types(ModuleInitializationLevel p_level) {
 		return;
 	}
 	// Regisztráljuk a 130 pixeles adatbázist és a 3D Voxel Test Node-ot a Godot-ba:
+	PixelDatabase::init_database();
 	GDREGISTER_CLASS(PixelDatabase);
 	GDREGISTER_CLASS(VoxelBody3D);
 }
