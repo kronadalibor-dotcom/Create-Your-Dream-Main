@@ -115,6 +115,9 @@ public:
 
 	void generate_biome1_sector(int chunk_x, int chunk_z, int world_seed);
 	void generate_biome1_sector_async(int chunk_x, int chunk_z, int world_seed);
+	void set_world_seed(int world_seed) { cached_world_seed = world_seed; }
+	void generate_distant_horizon_mesh(float center_wx, float center_wz, float inner_radius);
+	void generate_distant_horizon_mesh_async(float center_wx, float center_wz, float inner_radius);
 	void build_mesh_arrays();
 	void commit_mesh_arrays();
 	bool is_async_generation_ready() const { return async_generation_ready.load(std::memory_order_acquire); }
