@@ -7,11 +7,12 @@ using namespace godot;
 
 struct TreeVoxelOffset { int8_t dx, dy, dz; uint8_t id; };
 static std::vector<TreeVoxelOffset> tree_archetypes[100];
-int VoxelBody3D::built_tree_archetypes_count = 0;
+static std::mutex s_tree_archetype_mutex;
+std::atomic<int> VoxelBody3D::built_tree_archetypes_count{0};
 
 float cyd_fast_hash(int x, int y, int z, int seed) {
-	int n = x * 374761393 + y * 668265263 + z * 2147483647 + seed * 1610612741;
-	n = (n ^ (n >> 13)) * 1274126177;
+	int32_t n = (int32_t)((uint32_t)x * 374761393u + (uint32_t)y * 668265263u + (uint32_t)z * 2147483647u + (uint32_t)seed * 1610612741u);
+	n = (int32_t)((uint32_t)(n ^ (n >> 13)) * 1274126177u);
 	return (float)((n ^ (n >> 16)) & 0x7FFFFFFF) / 2147483647.0f;
 }
 
@@ -121,10 +122,27 @@ void VoxelBody3D::build_single_tree_archetype(int idx) {
 }
 
 int VoxelBody3D::build_next_tree_archetype() {
-	if (built_tree_archetypes_count >= 100) return 100;
-	build_single_tree_archetype(built_tree_archetypes_count);
-	built_tree_archetypes_count++;
-	return built_tree_archetypes_count;
+	std::lock_guard<std::mutex> lock(s_tree_archetype_mutex);
+	int cur = built_tree_archetypes_count.load(std::memory_order_relaxed);
+	if (cur >= 100) return 100;
+	build_single_tree_archetype(cur);
+	cur++;
+	built_tree_archetypes_count.store(cur, std::memory_order_release);
+	return cur;
+}
+
+int VoxelBody3D::ensure_tree_archetypes(int target_count) {
+	int clamped_target = CLAMP(target_count, 0, 100);
+	int cur = built_tree_archetypes_count.load(std::memory_order_acquire);
+	if (cur >= clamped_target) return cur;
+	std::lock_guard<std::mutex> lock(s_tree_archetype_mutex);
+	cur = built_tree_archetypes_count.load(std::memory_order_relaxed);
+	while (cur < clamped_target) {
+		build_single_tree_archetype(cur);
+		cur++;
+		built_tree_archetypes_count.store(cur, std::memory_order_release);
+	}
+	return cur;
 }
 
 void VoxelBody3D::stamp_cached_tree_in_sector(int gx_min, int gz_min, int tree_gx, int tree_gz, int tree_base_y, int arch_id) {
@@ -202,9 +220,11 @@ void VoxelBody3D::wake_up() {
 	is_sleeping = false;
 }
 
-void VoxelBody3D::generate_biome1_sector(int chunk_x, int chunk_z, int world_seed) {
-	if (size_y < 168) initialize_grid(size_x, 168, size_z, voxel_scale);
-	while (built_tree_archetypes_count < 16) build_next_tree_archetype();
+void VoxelBody3D::generate_biome1_voxels_internal(int chunk_x, int chunk_z, int world_seed) {
+	if (size_y < 168 || voxel_ids.size() != size_x * size_y * size_z) {
+		initialize_grid_internal(size_x, 168, size_z, voxel_scale, false);
+	}
+	int arch_count = ensure_tree_archetypes(16);
 	voxel_ids.fill(0); max_filled_y = 0;
 	min_terrain_y = 999; max_terrain_y = 0; min_mined_y = 999;
 	high_min_x = size_x; high_max_x = -1; high_min_z = size_z; high_max_z = -1;
@@ -249,7 +269,8 @@ void VoxelBody3D::generate_biome1_sector(int chunk_x, int chunk_z, int world_see
 			else if (tby >= 36 && slope <= 6) spawn_chance = (hill_style < 0.28f) ? 0.0f : 0.88f;
 			else if (slope > 6) spawn_chance = (hill_style > 0.68f) ? 0.0f : 0.16f;
 			if ((tcx == 0 && tcz == 0) || cyd_fast_hash(tcx, 11, tcz, world_seed) < spawn_chance) {
-				int arch_id = std::abs((tcx * 73856093) ^ (tcz * 19349663)) % MAX(1, built_tree_archetypes_count);
+				int32_t arch_h = (int32_t)(((uint32_t)tcx * 73856093u) ^ ((uint32_t)tcz * 19349663u));
+				int arch_id = ((arch_h == INT32_MIN) ? 0 : std::abs(arch_h)) % MAX(1, arch_count);
 				stamp_cached_tree_in_sector(gx_min, gz_min, tgx, tgz, tby, arch_id);
 			}
 			if (cyd_fast_hash(tcx, 59, tcz, world_seed) < 0.35f) {
@@ -266,5 +287,22 @@ void VoxelBody3D::generate_biome1_sector(int chunk_x, int chunk_z, int world_see
 			}
 		}
 	}
-	rebuild_mesh(); sleep_sector();
+}
+
+void VoxelBody3D::generate_biome1_sector(int chunk_x, int chunk_z, int world_seed) {
+	generate_biome1_voxels_internal(chunk_x, chunk_z, world_seed);
+	rebuild_mesh();
+	sleep_sector();
+}
+
+void VoxelBody3D::generate_biome1_sector_async(int chunk_x, int chunk_z, int world_seed) {
+	async_generation_ready.store(false, std::memory_order_release);
+	async_generation_busy.store(true, std::memory_order_release);
+	generate_biome1_voxels_internal(chunk_x, chunk_z, world_seed);
+	build_mesh_arrays();
+	voxel_durability.resize(0);
+	voxel_heat.resize(0);
+	is_sleeping = true;
+	async_generation_ready.store(true, std::memory_order_release);
+	async_generation_busy.store(false, std::memory_order_release);
 }
