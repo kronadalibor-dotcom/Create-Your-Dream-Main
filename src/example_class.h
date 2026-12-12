@@ -55,7 +55,7 @@ private:
 	bool is_terrain_chunk, is_sleeping, ores_generated, is_static_body;
 	float voxel_scale, kint_stored_damage, kint_timer;
 	PackedByteArray voxel_ids;
-	PackedInt32Array voxel_durability, voxel_heat;
+	PackedInt32Array voxel_durability, voxel_heat, pending_indices;
 	PackedVector3Array pending_vertices, pending_normals;
 	PackedColorArray pending_colors;
 	std::atomic<bool> async_generation_busy;
