@@ -16,7 +16,6 @@ static thread_local std::vector<int> s_last_destroyed;
 static thread_local std::vector<int> s_bfs_stamp;
 static thread_local std::vector<int> s_bfs_anchored_stamp;
 static thread_local int s_bfs_cur_id = 1;
-static Ref<StandardMaterial3D> s_shared_voxel_material;
 
 static inline Vector3 cyd_b_mul(const Basis& b, const Vector3& v) {
 	return Vector3(
@@ -60,12 +59,14 @@ VoxelBody3D::~VoxelBody3D() {}
 
 void VoxelBody3D::ensure_render_resources() {
 	if (voxel_mesh.is_null()) { voxel_mesh.instantiate(); set_mesh(voxel_mesh); }
-	if (s_shared_voxel_material.is_null()) {
-		s_shared_voxel_material.instantiate();
-		s_shared_voxel_material->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
-		s_shared_voxel_material->set_roughness(0.82f);
+	if (get_material_override().is_null()) {
+		if (voxel_material.is_null()) {
+			voxel_material.instantiate();
+			voxel_material->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+			voxel_material->set_roughness(0.82f);
+		}
+		set_material_override(voxel_material);
 	}
-	if (voxel_material.is_null()) { voxel_material = s_shared_voxel_material; set_material_override(voxel_material); }
 }
 
 void VoxelBody3D::initialize_grid_internal(int p_x, int p_y, int p_z, float p_voxel_scale, bool touch_node_flags) {
@@ -975,12 +976,14 @@ void VoxelBody3D::build_mesh_arrays() {
 		uint8_t id = ids_r[idx]; if (id == 0) return 0;
 		int hp_b = 4; if (has_dur) { int32_t md = PixelDatabase::get_pixel_fast(id).max_durability; hp_b = (md > 0) ? CLAMP((dur_r[idx] * 4) / md, 1, 4) : 4; }
 		int grain = 1;
-		if (id == 34 || id == 33 || id == 36) grain = (int)(cyd_fast_hash(x, y / 3, z, 11) * 3.0f);
+		if (id == 34) grain = (int)(cyd_fast_hash(x >> 1, y / 6, z >> 1, 11) * 3.0f);
 		return ((uint16_t)id << 3) | (uint16_t)CLAMP(hp_b * 2 + grain - 2, 1, 7);
 	};
 	auto key_to_color = [&](uint16_t key, float dir_light) -> Color {
-		const PixelProperties& p = PixelDatabase::get_pixel_fast((uint8_t)(key >> 3));
-		float r = (0.46f + 0.54f * ((float)(key & 7) / 7.0f)) * dir_light; return Color(p.r * r, p.g * r, p.b * r, 1.0f);
+		uint8_t pid = (uint8_t)(key >> 3);
+		const PixelProperties& p = PixelDatabase::get_pixel_fast(pid);
+		float dl_eff = (pid == 51 && dir_light > 0.50f && dir_light < 0.90f) ? (0.55f * dir_light + 0.45f * 0.90f) : dir_light;
+		float r = (0.46f + 0.54f * ((float)(key & 7) / 7.0f)) * dl_eff; return Color(p.r * r, p.g * r, p.b * r, 1.0f);
 	};
 	auto add_quad = [&](const Vector3& v0, const Vector3& v1, const Vector3& v2, const Vector3& v3, const Vector3& norm, const Color& col) {
 		quads.push_back(MeshQuad{v0, v1, v2, v3, norm, col});
