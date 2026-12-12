@@ -482,8 +482,18 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 	}
 
 	if (wall_norm.length_squared() > 0.001f) wall_norm = wall_norm.normalized();
+	Vector3 floor_pt(cur_pos.x, max_floor_top_y, cur_pos.z);
+	if (hit_floor && count > 0) {
+		Vector3 fl_acc(0, 0, 0); int fl_n = 0;
+		for (int i = 0; i < count; ++i) {
+			Vector3 loc_c((vox_r[i*4]+0.5f)*frag_scale - half_ext.x, (vox_r[i*4+1]+0.5f)*frag_scale - half_ext.y, (vox_r[i*4+2]+0.5f)*frag_scale - half_ext.z);
+			Vector3 vw = cur_pos + cyd_b_mul(piv_basis, loc_c);
+			if (vw.y - v_ext.y <= max_floor_top_y + 0.015f) { fl_acc += Vector3(vw.x, max_floor_top_y, vw.z); fl_n++; }
+		}
+		if (fl_n > 0) floor_pt = fl_acc / (float)fl_n;
+	}
 	Dictionary res; res["pos"] = cur_pos; res["push"] = cur_pos - piv_pos; res["hit_floor"] = hit_floor; res["floor_y"] = max_floor_top_y;
-	res["floor_support_count"] = floor_support_count;
+	res["floor_support_count"] = floor_support_count; res["floor_hit_pt"] = floor_pt;
 	res["hit_ceiling"] = hit_ceiling; res["hit_wall"] = hit_wall; res["wall_normal"] = wall_norm; res["wall_hit_pt"] = wall_pt; res["wedged"] = is_wedged;
 	return res;
 }
@@ -555,9 +565,22 @@ Dictionary VoxelBody3D::analyze_debris_body_v3(PackedInt32Array local_voxels_pac
 		if (lz >= grid_size.z - 1 - tz) expand_fb(fb[5], px - hv, px + hv, py - hv, py + hv);
 	}
 	float mass_kg = MAX(0.05f, total_mass); Vector3 com_off = (total_mass > 0.0001f) ? (w_com / total_mass) : Vector3(0, 0, 0);
-	float inertia = MAX(0.002f, mass_kg * (((half_ext.x*half_ext.x + half_ext.y*half_ext.y + half_ext.z*half_ext.z) * 4.0f) / 12.0f + com_off.length_squared()));
+	float ixx = 0.0f, iyy = 0.0f, izz = 0.0f;
+	float cell_i = (frag_scale * frag_scale) / 6.0f;
+	for (int i = 0; i < count; ++i) {
+		int lx = vox_r[i*4], ly = vox_r[i*4+1], lz = vox_r[i*4+2]; uint8_t pid = (uint8_t)CLAMP(vox_r[i*4+3], 0, 130);
+		float dx = (lx + 0.5f)*frag_scale - half_ext.x - com_off.x;
+		float dy = (ly + 0.5f)*frag_scale - half_ext.y - com_off.y;
+		float dz = (lz + 0.5f)*frag_scale - half_ext.z - com_off.z;
+		float vm = cyd_get_mat_mass_kg(pid) * vol_scale;
+		ixx += vm * (dy*dy + dz*dz + cell_i);
+		iyy += vm * (dx*dx + dz*dz + cell_i);
+		izz += vm * (dx*dx + dy*dy + cell_i);
+	}
+	Vector3 inertia_vec(MAX(0.0005f, ixx), MAX(0.0005f, iyy), MAX(0.0005f, izz));
+	float inertia = MAX(0.002f, (inertia_vec.x + inertia_vec.y + inertia_vec.z) / 3.0f);
 	Dictionary face_bounds; face_bounds[Vector3i(0,-1,0)] = fb[0]; face_bounds[Vector3i(0,1,0)] = fb[1]; face_bounds[Vector3i(-1,0,0)] = fb[2]; face_bounds[Vector3i(1,0,0)] = fb[3]; face_bounds[Vector3i(0,0,-1)] = fb[4]; face_bounds[Vector3i(0,0,1)] = fb[5];
-	Dictionary res; res["mass_kg"] = mass_kg; res["com_offset"] = com_off; res["inertia"] = inertia; res["face_bounds"] = face_bounds;
+	Dictionary res; res["mass_kg"] = mass_kg; res["com_offset"] = com_off; res["inertia"] = inertia; res["inertia_vec"] = inertia_vec; res["face_bounds"] = face_bounds;
 	return res;
 }
 
@@ -582,6 +605,203 @@ Dictionary VoxelBody3D::evaluate_ground_balance_v3(Basis b, Vector3 he, Dictiona
 	Vector3 ang_acc(0, 0, 0), lin_push(0, 0, 0);
 	if (unbalanced) { float t_scale = (15.0f / MAX(0.05f, eff_hy)) * (1.15f + com_h * 2.2f); ang_acc.x = ov_z * t_scale; ang_acc.z = -ov_x * t_scale; lin_push.x = ov_x * 3.8f; lin_push.z = ov_z * 3.8f; }
 	Dictionary res; res["is_unbalanced"] = unbalanced; res["ang_accel"] = ang_acc; res["lin_push"] = lin_push; res["com_world"] = com_world;
+	return res;
+}
+
+Dictionary VoxelBody3D::evaluate_support_points_balance_v3(Vector3 piv_pos, Basis piv_basis, Vector3 com_local, float mass_kg, PackedVector3Array support_pts) {
+	int n = support_pts.size();
+	Vector3 com_world = piv_pos + cyd_b_mul(piv_basis, com_local);
+	bool is_unbalanced = false;
+	Vector3 torque_world(0, 0, 0), pivot_pt = com_world, hinge_slip(0, 0, 0), sup_normal(0, 1, 0);
+	float min_edge_margin = 0.0f;
+
+	if (n == 1) {
+		Vector3 p0 = support_pts[0];
+		pivot_pt = p0;
+		Vector3 r = com_world - p0;
+		Vector3 horiz_r(r.x, 0.0f, r.z);
+		if (horiz_r.length() > 0.002f) {
+			is_unbalanced = true;
+			torque_world = r.cross(Vector3(0.0f, -mass_kg * 15.0f, 0.0f));
+			hinge_slip = horiz_r.normalized() * CLAMP(horiz_r.length() * 6.5f, 0.06f, 1.3f);
+			min_edge_margin = -horiz_r.length();
+		}
+	} else if (n >= 2) {
+		std::vector<Vector3> pts(n);
+		for (int i = 0; i < n; ++i) pts[i] = support_pts[i];
+		for (int i = 1; i < n; ++i) {
+			Vector3 key = pts[i];
+			int j = i - 1;
+			while (j >= 0 && (pts[j].x > key.x + 1e-5f || (std::fabs(pts[j].x - key.x) <= 1e-5f && pts[j].z > key.z))) {
+				pts[j + 1] = pts[j];
+				j--;
+			}
+			pts[j + 1] = key;
+		}
+		auto cross2 = [](const Vector3& o, const Vector3& a, const Vector3& b) -> float {
+			return (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+		};
+		std::vector<Vector3> hull;
+		hull.reserve(n + 1);
+		for (int i = 0; i < n; ++i) {
+			while (hull.size() >= 2 && cross2(hull[hull.size() - 2], hull[hull.size() - 1], pts[i]) <= 1e-6f) hull.pop_back();
+			hull.push_back(pts[i]);
+		}
+		size_t lower_sz = hull.size();
+		for (int i = n - 2; i >= 0; --i) {
+			while (hull.size() > lower_sz && cross2(hull[hull.size() - 2], hull[hull.size() - 1], pts[i]) <= 1e-6f) hull.pop_back();
+			hull.push_back(pts[i]);
+		}
+		if (hull.size() > 1) hull.pop_back();
+
+		int m = (int)hull.size();
+		float poly_area2 = 0.0f;
+		if (m >= 3) {
+			for (int i = 1; i < m - 1; ++i) poly_area2 += cross2(hull[0], hull[i], hull[i + 1]);
+		}
+		if (m <= 2 || std::fabs(poly_area2) < 2e-5f) {
+			Vector3 a = pts[0], b_pt = pts[n - 1];
+			float best_d2 = -1.0f;
+			for (int i = 0; i < m; ++i) {
+				for (int j = i + 1; j < m; ++j) {
+					float dx = hull[j].x - hull[i].x, dz = hull[j].z - hull[i].z;
+					float d2 = dx*dx + dz*dz;
+					if (d2 > best_d2) { best_d2 = d2; a = hull[i]; b_pt = hull[j]; }
+				}
+			}
+			float ex = b_pt.x - a.x, ez = b_pt.z - a.z;
+			float el2 = ex*ex + ez*ez;
+			Vector3 proj = a;
+			if (el2 > 1e-6f) {
+				float t = CLAMP(((com_world.x - a.x)*ex + (com_world.z - a.z)*ez) / el2, 0.0f, 1.0f);
+				proj = a + (b_pt - a) * t;
+			}
+			pivot_pt = proj;
+			Vector3 r = com_world - proj;
+			Vector3 horiz_r(r.x, 0.0f, r.z);
+			min_edge_margin = -horiz_r.length();
+			if (horiz_r.length() > 0.003f) {
+				is_unbalanced = true;
+				torque_world = r.cross(Vector3(0.0f, -mass_kg * 15.0f, 0.0f));
+				hinge_slip = horiz_r.normalized() * CLAMP(horiz_r.length() * 6.5f, 0.06f, 1.3f);
+			}
+		} else {
+			Vector3 centroid(0, 0, 0);
+			for (int i = 0; i < m; ++i) centroid += hull[i];
+			centroid = centroid * (1.0f / (float)m);
+
+			Vector3 n_acc(0, 0, 0);
+			for (int i = 1; i < m - 1; ++i) {
+				Vector3 tn = (hull[i] - hull[0]).cross(hull[i + 1] - hull[0]);
+				if (tn.y < 0.0f) tn = -tn;
+				n_acc += tn;
+			}
+			if (n_acc.length_squared() > 1e-8f) sup_normal = n_acc.normalized();
+
+			float best_sd = 99999.0f;
+			Vector3 best_q = centroid;
+			for (int i = 0; i < m; ++i) {
+				Vector3 a = hull[i], b_pt = hull[(i + 1) % m];
+				float ex = b_pt.x - a.x, ez = b_pt.z - a.z;
+				float el = std::sqrt(ex*ex + ez*ez);
+				if (el < 1e-5f) continue;
+				float nx = -ez / el, nz = ex / el;
+				if (nx * (centroid.x - a.x) + nz * (centroid.z - a.z) < 0.0f) { nx = -nx; nz = -nz; }
+				float sd = (com_world.x - a.x) * nx + (com_world.z - a.z) * nz;
+				float t = CLAMP(((com_world.x - a.x)*ex + (com_world.z - a.z)*ez) / (el * el), 0.0f, 1.0f);
+				Vector3 q = a + (b_pt - a) * t;
+				if (sd < best_sd) { best_sd = sd; best_q = q; }
+			}
+			min_edge_margin = best_sd;
+			pivot_pt = best_q;
+			if (best_sd < 0.002f) {
+				is_unbalanced = true;
+				Vector3 r = com_world - best_q;
+				Vector3 horiz_r(r.x, 0.0f, r.z);
+				torque_world = r.cross(Vector3(0.0f, -mass_kg * 15.0f, 0.0f));
+				if (horiz_r.length_squared() > 1e-6f) {
+					hinge_slip = horiz_r.normalized() * CLAMP((-best_sd + 0.01f) * 6.0f, 0.08f, 1.35f);
+				}
+			}
+		}
+	}
+
+	Dictionary res;
+	res["is_unbalanced"] = is_unbalanced;
+	res["torque_world"] = torque_world;
+	res["pivot_pt"] = pivot_pt;
+	res["hinge_slip"] = hinge_slip;
+	res["support_normal"] = sup_normal;
+	res["support_count"] = n;
+	res["edge_margin"] = min_edge_margin;
+	res["com_world"] = com_world;
+	return res;
+}
+
+Dictionary VoxelBody3D::evaluate_real_support_and_balance_v3(Vector3 piv_pos, Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, Dictionary phys_data) const {
+	Vector3 gp = get_world_origin_safe();
+	float hr = frag_scale * 0.5f;
+	Vector3 v_ext((std::fabs(piv_basis.rows[0].x)+std::fabs(piv_basis.rows[0].y)+std::fabs(piv_basis.rows[0].z))*hr + 0.002f,
+	              (std::fabs(piv_basis.rows[1].x)+std::fabs(piv_basis.rows[1].y)+std::fabs(piv_basis.rows[1].z))*hr + 0.002f,
+	              (std::fabs(piv_basis.rows[2].x)+std::fabs(piv_basis.rows[2].y)+std::fabs(piv_basis.rows[2].z))*hr + 0.002f);
+	const uint8_t* ids_r = voxel_ids.ptr();
+	const int32_t* vox_r = local_voxels_packed.ptr();
+	int count = local_voxels_packed.size() / 4;
+
+	PackedVector3Array sup_pts;
+	auto add_pt = [&](float wx, float wy, float wz) {
+		if (sup_pts.size() >= 32) return;
+		Vector3 cand(wx, wy, wz);
+		for (int k = 0; k < sup_pts.size(); ++k) {
+			Vector3 d = sup_pts[k] - cand;
+			if (d.x*d.x + d.z*d.z < 0.000049f && std::fabs(d.y) < 0.015f) return;
+		}
+		sup_pts.push_back(cand);
+	};
+
+	for (int i = 0; i < count; ++i) {
+		Vector3 loc_c((vox_r[i*4]+0.5f)*frag_scale - half_ext.x, (vox_r[i*4+1]+0.5f)*frag_scale - half_ext.y, (vox_r[i*4+2]+0.5f)*frag_scale - half_ext.z);
+		Vector3 vw = piv_pos + cyd_b_mul(piv_basis, loc_c);
+		float bot_y = vw.y - v_ext.y;
+		int ly0 = MAX(0, (int)std::floor((bot_y - 0.034f - gp.y) / voxel_scale));
+		int ly1 = MIN(size_y - 2, (int)std::floor((bot_y + 0.008f - gp.y) / voxel_scale));
+		if (ly0 > ly1) continue;
+		float fx0 = vw.x - v_ext.x, fx1 = vw.x + v_ext.x;
+		float fz0 = vw.z - v_ext.z, fz1 = vw.z + v_ext.z;
+		int lx0 = MAX(0, (int)std::floor((fx0 - gp.x) / voxel_scale));
+		int lx1 = MIN(size_x - 1, (int)std::floor((fx1 - gp.x) / voxel_scale));
+		int lz0 = MAX(0, (int)std::floor((fz0 - gp.z) / voxel_scale));
+		int lz1 = MIN(size_z - 1, (int)std::floor((fz1 - gp.z) / voxel_scale));
+		for (int lzt = lz0; lzt <= lz1; ++lzt) {
+			float wz0 = gp.z + lzt * voxel_scale, wz1 = wz0 + voxel_scale;
+			float iz0 = MAX(fz0, wz0), iz1 = MIN(fz1, wz1);
+			if (iz1 - iz0 <= 0.003f) continue;
+			for (int lxt = lx0; lxt <= lx1; ++lxt) {
+				float wx0 = gp.x + lxt * voxel_scale, wx1 = wx0 + voxel_scale;
+				float ix0 = MAX(fx0, wx0), ix1 = MIN(fx1, wx1);
+				if (ix1 - ix0 <= 0.003f) continue;
+				for (int lyt = ly1; lyt >= ly0; --lyt) {
+					if (is_solid_voxel_fast(ids_r, lxt, lyt, lzt) && !is_solid_voxel_fast(ids_r, lxt, lyt + 1, lzt)) {
+						float top_y = gp.y + (lyt + 1) * voxel_scale;
+						if (std::fabs(bot_y - top_y) <= 0.036f) {
+							float pad_x = MIN(0.002f, (ix1 - ix0) * 0.25f);
+							float pad_z = MIN(0.002f, (iz1 - iz0) * 0.25f);
+							add_pt(ix0 + pad_x, top_y, iz0 + pad_z);
+							add_pt(ix1 - pad_x, top_y, iz0 + pad_z);
+							add_pt(ix0 + pad_x, top_y, iz1 - pad_z);
+							add_pt(ix1 - pad_x, top_y, iz1 - pad_z);
+							break;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	Vector3 com_local = phys_data.has("com_offset") ? (Vector3)phys_data["com_offset"] : Vector3(0, 0, 0);
+	float mass_kg = phys_data.has("mass_kg") ? (float)phys_data["mass_kg"] : 1.0f;
+	Dictionary res = evaluate_support_points_balance_v3(piv_pos, piv_basis, com_local, mass_kg, sup_pts);
+	res["support_pts"] = sup_pts;
 	return res;
 }
 
@@ -1073,6 +1293,8 @@ void VoxelBody3D::_bind_methods() {
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("resolve_debris_pair_v3", "pos1", "b1", "he1", "fs1", "vox1_packed", "pos2", "b2", "he2", "fs2", "vox2_packed", "skin"), &VoxelBody3D::resolve_debris_pair_v3, DEFVAL(0.0006f));
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("analyze_debris_body_v3", "local_voxels_packed", "grid_size", "frag_scale", "half_ext"), &VoxelBody3D::analyze_debris_body_v3);
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_ground_balance_v3", "b", "he", "phys_data"), &VoxelBody3D::evaluate_ground_balance_v3);
+	ClassDB::bind_method(D_METHOD("evaluate_real_support_and_balance_v3", "piv_pos", "piv_basis", "half_ext", "frag_scale", "local_voxels_packed", "phys_data"), &VoxelBody3D::evaluate_real_support_and_balance_v3);
+	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_support_points_balance_v3", "piv_pos", "piv_basis", "com_local", "mass_kg", "support_pts"), &VoxelBody3D::evaluate_support_points_balance_v3);
 	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels"), &VoxelBody3D::mine_crater_v3, DEFVAL(14));
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector);
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector_async", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector_async);
