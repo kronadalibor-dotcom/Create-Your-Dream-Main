@@ -319,17 +319,18 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 	for (int i = 0; i < count; ++i) {
 		Vector3 loc_c((vox_r[i*4]+0.5f)*frag_scale - half_ext.x, (vox_r[i*4+1]+0.5f)*frag_scale - half_ext.y, (vox_r[i*4+2]+0.5f)*frag_scale - half_ext.z);
 		Vector3 vw = cur_pos + cyd_b_mul(piv_basis, loc_c);
-		int lx_c = (int)std::floor((vw.x - gp.x) / voxel_scale), lz_c = (int)std::floor((vw.z - gp.z) / voxel_scale);
 		float bot_y = vw.y - v_ext.y; int ly_bot = (int)std::floor((bot_y - gp.y) / voxel_scale);
+		int lx0 = MAX(0, (int)std::floor((vw.x - v_ext.x + inset_x - gp.x) / voxel_scale));
+		int lx1 = MIN(size_x - 1, (int)std::floor((vw.x + v_ext.x - inset_x - gp.x) / voxel_scale));
+		int lz0 = MAX(0, (int)std::floor((vw.z - v_ext.z + inset_z - gp.z) / voxel_scale));
+		int lz1 = MIN(size_z - 1, (int)std::floor((vw.z + v_ext.z - inset_z - gp.z) / voxel_scale));
 		if (ly_bot >= 0 && ly_bot < size_y - 1) {
-			int lx0 = (int)std::floor((vw.x - v_ext.x + inset_x - gp.x) / voxel_scale), lx1 = (int)std::floor((vw.x + v_ext.x - inset_x - gp.x) / voxel_scale);
-			int lz0 = (int)std::floor((vw.z - v_ext.z + inset_z - gp.z) / voxel_scale), lz1 = (int)std::floor((vw.z + v_ext.z - inset_z - gp.z) / voxel_scale);
 			bool vox_has_floor = false;
 			for (int lzt = lz0; lzt <= lz1; ++lzt) {
 				for (int lxt = lx0; lxt <= lx1; ++lxt) {
 					if (is_solid_voxel_fast(ids_r, lxt, ly_bot, lzt) && !is_solid_voxel_fast(ids_r, lxt, ly_bot + 1, lzt)) {
 						float top_y = gp.y + (ly_bot + 1) * voxel_scale, req_lift = top_y - bot_y;
-						if (req_lift > 0.0f && req_lift <= 0.13f) {
+						if (req_lift > 0.0f && req_lift <= 0.14f) {
 							if (req_lift > max_lift_y) max_lift_y = req_lift;
 							hit_floor = true; vox_has_floor = true; if (top_y > max_floor_top_y) max_floor_top_y = top_y;
 						}
@@ -339,48 +340,148 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 			if (vox_has_floor) floor_support_count++;
 		}
 		float top_pt_y = vw.y + v_ext.y; int ly_top = (int)std::floor((top_pt_y - gp.y) / voxel_scale);
-		if (ly_top >= 1 && ly_top < size_y && is_solid_voxel_fast(ids_r, lx_c, ly_top, lz_c) && !is_solid_voxel_fast(ids_r, lx_c, ly_top - 1, lz_c)) {
-			float req_drop = top_pt_y - (gp.y + ly_top * voxel_scale);
-			if (req_drop > 0.0f && req_drop <= 0.13f) { if (req_drop > max_drop_y) max_drop_y = req_drop; hit_ceiling = true; }
+		if (ly_top >= 1 && ly_top < size_y) {
+			for (int lzt = lz0; lzt <= lz1; ++lzt) {
+				for (int lxt = lx0; lxt <= lx1; ++lxt) {
+					if (is_solid_voxel_fast(ids_r, lxt, ly_top, lzt) && !is_solid_voxel_fast(ids_r, lxt, ly_top - 1, lzt)) {
+						float req_drop = top_pt_y - (gp.y + ly_top * voxel_scale);
+						if (req_drop > 0.0f && req_drop <= 0.14f) {
+							if (req_drop > max_drop_y) max_drop_y = req_drop;
+							hit_ceiling = true;
+						}
+					}
+				}
+			}
 		}
 	}
 	cur_pos.y += (max_lift_y - max_drop_y);
-	float push_px = 0.0f, push_nx = 0.0f, push_pz = 0.0f, push_nz = 0.0f;
-	for (int i = 0; i < count; ++i) {
-		Vector3 loc_c((vox_r[i*4]+0.5f)*frag_scale - half_ext.x, (vox_r[i*4+1]+0.5f)*frag_scale - half_ext.y, (vox_r[i*4+2]+0.5f)*frag_scale - half_ext.z);
-		Vector3 vw = cur_pos + cyd_b_mul(piv_basis, loc_c);
-		int ly_mid = (int)std::floor((vw.y - gp.y) / voxel_scale); if (ly_mid < 0 || ly_mid >= size_y) continue;
-		int lx_c = (int)std::floor((vw.x - gp.x) / voxel_scale), lz_c = (int)std::floor((vw.z - gp.z) / voxel_scale);
-		int lx_px = (int)std::floor((vw.x + v_ext.x - gp.x) / voxel_scale);
-		if (lx_px != lx_c && is_solid_voxel_fast(ids_r, lx_px, ly_mid, lz_c)) {
-			float p = (vw.x + v_ext.x) - (gp.x + lx_px * voxel_scale);
-			if (p > 0.0f && p <= 0.13f) { push_nx = MAX(push_nx, p); hit_wall = true; wall_norm.x -= 1.0f; wall_pt = Vector3(gp.x + (lx_px + 0.5f)*voxel_scale, vw.y, gp.z + (lz_c + 0.5f)*voxel_scale); }
+
+	float total_px = 0.0f, total_nx = 0.0f, total_pz = 0.0f, total_nz = 0.0f, total_py = 0.0f;
+	for (int pass = 0; pass < 2; ++pass) {
+		float push_px = 0.0f, push_nx = 0.0f, push_pz = 0.0f, push_nz = 0.0f, push_py = 0.0f;
+		for (int i = 0; i < count; ++i) {
+			Vector3 loc_c((vox_r[i*4]+0.5f)*frag_scale - half_ext.x, (vox_r[i*4+1]+0.5f)*frag_scale - half_ext.y, (vox_r[i*4+2]+0.5f)*frag_scale - half_ext.z);
+			Vector3 vw = cur_pos + cyd_b_mul(piv_basis, loc_c);
+			int lx0 = MAX(0, (int)std::floor((vw.x - v_ext.x - gp.x) / voxel_scale));
+			int lx1 = MIN(size_x - 1, (int)std::floor((vw.x + v_ext.x - gp.x) / voxel_scale));
+			int ly0 = MAX(0, (int)std::floor((vw.y - v_ext.y - gp.y) / voxel_scale));
+			int ly1 = MIN(size_y - 1, (int)std::floor((vw.y + v_ext.y - gp.y) / voxel_scale));
+			int lz0 = MAX(0, (int)std::floor((vw.z - v_ext.z - gp.z) / voxel_scale));
+			int lz1 = MIN(size_z - 1, (int)std::floor((vw.z + v_ext.z - gp.z) / voxel_scale));
+			for (int lz = lz0; lz <= lz1; ++lz) {
+				float wz0 = gp.z + lz * voxel_scale, wz1 = wz0 + voxel_scale;
+				float ov_z = MIN(vw.z + v_ext.z, wz1) - MAX(vw.z - v_ext.z, wz0);
+				if (ov_z <= 0.0012f) continue;
+				for (int ly = ly0; ly <= ly1; ++ly) {
+					float wy0 = gp.y + ly * voxel_scale, wy1 = wy0 + voxel_scale;
+					float ov_y = MIN(vw.y + v_ext.y, wy1) - MAX(vw.y - v_ext.y, wy0);
+					if (ov_y <= 0.0012f) continue;
+					for (int lx = lx0; lx <= lx1; ++lx) {
+						if (!is_solid_voxel_fast(ids_r, lx, ly, lz)) continue;
+						float wx0 = gp.x + lx * voxel_scale, wx1 = wx0 + voxel_scale;
+						float ov_x = MIN(vw.x + v_ext.x, wx1) - MAX(vw.x - v_ext.x, wx0);
+						if (ov_x <= 0.0012f) continue;
+
+						float req_px = (!is_solid_voxel_fast(ids_r, lx + 1, ly, lz)) ? (wx1 - (vw.x - v_ext.x)) : 999.0f;
+						float req_nx = (!is_solid_voxel_fast(ids_r, lx - 1, ly, lz)) ? ((vw.x + v_ext.x) - wx0) : 999.0f;
+						float req_pz = (!is_solid_voxel_fast(ids_r, lx, ly, lz + 1)) ? (wz1 - (vw.z - v_ext.z)) : 999.0f;
+						float req_nz = (!is_solid_voxel_fast(ids_r, lx, ly, lz - 1)) ? ((vw.z + v_ext.z) - wz0) : 999.0f;
+						float req_py = (!is_solid_voxel_fast(ids_r, lx, ly + 1, lz)) ? (wy1 - (vw.y - v_ext.y)) : 999.0f;
+
+						int best_axis = -1;
+						float best_d = 999.0f;
+						if (req_px > 0.0f && req_px <= 0.38f && req_px < best_d) { best_d = req_px; best_axis = 0; }
+						if (req_nx > 0.0f && req_nx <= 0.38f && req_nx < best_d) { best_d = req_nx; best_axis = 1; }
+						if (req_pz > 0.0f && req_pz <= 0.38f && req_pz < best_d) { best_d = req_pz; best_axis = 2; }
+						if (req_nz > 0.0f && req_nz <= 0.38f && req_nz < best_d) { best_d = req_nz; best_axis = 3; }
+						if (best_axis == -1 && req_py > 0.0f && req_py <= 0.38f) { best_d = req_py; best_axis = 4; }
+						else if (req_py > 0.0f && req_py <= 0.10f && (req_py + 0.015f) < best_d) { best_d = req_py; best_axis = 4; }
+
+						if (best_axis == 0) {
+							if (req_px > push_px) push_px = req_px;
+							hit_wall = true; wall_norm.x += 1.0f; wall_pt = Vector3(wx1, vw.y, gp.z + (lz + 0.5f)*voxel_scale);
+						} else if (best_axis == 1) {
+							if (req_nx > push_nx) push_nx = req_nx;
+							hit_wall = true; wall_norm.x -= 1.0f; wall_pt = Vector3(wx0, vw.y, gp.z + (lz + 0.5f)*voxel_scale);
+						} else if (best_axis == 2) {
+							if (req_pz > push_pz) push_pz = req_pz;
+							hit_wall = true; wall_norm.z += 1.0f; wall_pt = Vector3(gp.x + (lx + 0.5f)*voxel_scale, vw.y, wz1);
+						} else if (best_axis == 3) {
+							if (req_nz > push_nz) push_nz = req_nz;
+							hit_wall = true; wall_norm.z -= 1.0f; wall_pt = Vector3(gp.x + (lx + 0.5f)*voxel_scale, vw.y, wz0);
+						} else if (best_axis == 4) {
+							if (req_py > push_py) push_py = req_py;
+							hit_floor = true; if (wy1 > max_floor_top_y) max_floor_top_y = wy1;
+						}
+					}
+				}
+			}
 		}
-		int lx_nx = (int)std::floor((vw.x - v_ext.x - gp.x) / voxel_scale);
-		if (lx_nx != lx_c && is_solid_voxel_fast(ids_r, lx_nx, ly_mid, lz_c)) {
-			float p = (gp.x + (lx_nx + 1) * voxel_scale) - (vw.x - v_ext.x);
-			if (p > 0.0f && p <= 0.13f) { push_px = MAX(push_px, p); hit_wall = true; wall_norm.x += 1.0f; wall_pt = Vector3(gp.x + (lx_nx + 0.5f)*voxel_scale, vw.y, gp.z + (lz_c + 0.5f)*voxel_scale); }
+		cur_pos.x += (push_px - push_nx);
+		cur_pos.z += (push_pz - push_nz);
+		cur_pos.y += push_py;
+		total_px += push_px; total_nx += push_nx; total_pz += push_pz; total_nz += push_nz; total_py += push_py;
+		if ((push_px + push_nx + push_pz + push_nz + push_py) < 0.0002f) break;
+	}
+
+	bool is_wedged = (total_px > 0.002f && total_nx > 0.002f) || (total_pz > 0.002f && total_nz > 0.002f) || ((max_lift_y + total_py) > 0.002f && max_drop_y > 0.002f);
+
+	auto count_solid_overlaps = [&](const Vector3& test_pos) -> int {
+		int hits = 0;
+		const float inset = 0.0035f;
+		for (int i = 0; i < count; ++i) {
+			Vector3 loc_c((vox_r[i*4]+0.5f)*frag_scale - half_ext.x, (vox_r[i*4+1]+0.5f)*frag_scale - half_ext.y, (vox_r[i*4+2]+0.5f)*frag_scale - half_ext.z);
+			Vector3 vw = test_pos + cyd_b_mul(piv_basis, loc_c);
+			int lx0 = MAX(0, (int)std::floor((vw.x - v_ext.x + inset - gp.x) / voxel_scale));
+			int lx1 = MIN(size_x - 1, (int)std::floor((vw.x + v_ext.x - inset - gp.x) / voxel_scale));
+			int ly0 = MAX(0, (int)std::floor((vw.y - v_ext.y + inset - gp.y) / voxel_scale));
+			int ly1 = MIN(size_y - 1, (int)std::floor((vw.y + v_ext.y - inset - gp.y) / voxel_scale));
+			int lz0 = MAX(0, (int)std::floor((vw.z - v_ext.z + inset - gp.z) / voxel_scale));
+			int lz1 = MIN(size_z - 1, (int)std::floor((vw.z + v_ext.z - inset - gp.z) / voxel_scale));
+			for (int lz = lz0; lz <= lz1; ++lz) {
+				for (int ly = ly0; ly <= ly1; ++ly) {
+					for (int lx = lx0; lx <= lx1; ++lx) {
+						if (is_solid_voxel_fast(ids_r, lx, ly, lz)) hits++;
+					}
+				}
+			}
 		}
-		int lz_pz = (int)std::floor((vw.z + v_ext.z - gp.z) / voxel_scale);
-		if (lz_pz != lz_c && is_solid_voxel_fast(ids_r, lx_c, ly_mid, lz_pz)) {
-			float p = (vw.z + v_ext.z) - (gp.z + lz_pz * voxel_scale);
-			if (p > 0.0f && p <= 0.13f) { push_nz = MAX(push_nz, p); hit_wall = true; wall_norm.z -= 1.0f; wall_pt = Vector3(gp.x + (lx_c + 0.5f)*voxel_scale, vw.y, gp.z + (lz_pz + 0.5f)*voxel_scale); }
-		}
-		int lz_nz = (int)std::floor((vw.z - v_ext.z - gp.z) / voxel_scale);
-		if (lz_nz != lz_c && is_solid_voxel_fast(ids_r, lx_c, ly_mid, lz_nz)) {
-			float p = (gp.z + (lz_nz + 1) * voxel_scale) - (vw.z - v_ext.z);
-			if (p > 0.0f && p <= 0.13f) { push_pz = MAX(push_pz, p); hit_wall = true; wall_norm.z += 1.0f; wall_pt = Vector3(gp.x + (lx_c + 0.5f)*voxel_scale, vw.y, gp.z + (lz_nz + 0.5f)*voxel_scale); }
-		}
-		if (is_solid_voxel_fast(ids_r, lx_c, ly_mid, lz_c)) {
-			hit_wall = true; float vcx = gp.x + (lx_c + 0.5f)*voxel_scale, vcz = gp.z + (lz_c + 0.5f)*voxel_scale, hv = voxel_scale * 0.5f;
-			float ov_x = (v_ext.x + hv) - std::fabs(vw.x - vcx), ov_z = (v_ext.z + hv) - std::fabs(vw.z - vcz);
-			if (ov_x <= ov_z) { if (vw.x >= vcx) { push_px = MAX(push_px, ov_x); wall_norm.x += 1.0f; } else { push_nx = MAX(push_nx, ov_x); wall_norm.x -= 1.0f; } }
-			else { if (vw.z >= vcz) { push_pz = MAX(push_pz, ov_z); wall_norm.z += 1.0f; } else { push_nz = MAX(push_nz, ov_z); wall_norm.z -= 1.0f; } }
+		return hits;
+	};
+
+	if (!is_wedged && count > 0 && count_solid_overlaps(cur_pos) > 0) {
+		static const Vector3 kEscapeDirs[17] = {
+			Vector3(1.0f, 0.0f, 0.0f), Vector3(-1.0f, 0.0f, 0.0f),
+			Vector3(0.0f, 0.0f, 1.0f), Vector3(0.0f, 0.0f, -1.0f),
+			Vector3(0.7071f, 0.0f, 0.7071f), Vector3(-0.7071f, 0.0f, 0.7071f),
+			Vector3(0.7071f, 0.0f, -0.7071f), Vector3(-0.7071f, 0.0f, -0.7071f),
+			Vector3(0.9239f, 0.3827f, 0.0f), Vector3(-0.9239f, 0.3827f, 0.0f),
+			Vector3(0.0f, 0.3827f, 0.9239f), Vector3(0.0f, 0.3827f, -0.9239f),
+			Vector3(0.6533f, 0.3827f, 0.6533f), Vector3(-0.6533f, 0.3827f, 0.6533f),
+			Vector3(0.6533f, 0.3827f, -0.6533f), Vector3(-0.6533f, 0.3827f, -0.6533f),
+			Vector3(0.0f, 1.0f, 0.0f)
+		};
+		static const float kEscapeRadii[5] = { 0.08f, 0.16f, 0.25f, 0.36f, 0.50f };
+		bool escaped = false;
+		for (int ri = 0; ri < 5 && !escaped; ++ri) {
+			float rad = kEscapeRadii[ri];
+			for (int di = 0; di < 17; ++di) {
+				Vector3 cand = cur_pos + kEscapeDirs[di] * rad;
+				if (count_solid_overlaps(cand) == 0) {
+					Vector3 esc_v = cand - cur_pos;
+					cur_pos = cand;
+					hit_wall = true;
+					Vector3 horiz(esc_v.x, 0.0f, esc_v.z);
+					if (horiz.length_squared() > 0.0004f) wall_norm += horiz.normalized();
+					else if (esc_v.length_squared() > 0.0004f) wall_norm += esc_v.normalized();
+					escaped = true;
+					break;
+				}
+			}
 		}
 	}
-	cur_pos.x += (push_px - push_nx); cur_pos.z += (push_pz - push_nz);
+
 	if (wall_norm.length_squared() > 0.001f) wall_norm = wall_norm.normalized();
-	bool is_wedged = (push_px > 0.002f && push_nx > 0.002f) || (push_pz > 0.002f && push_nz > 0.002f) || (max_lift_y > 0.002f && max_drop_y > 0.002f);
 	Dictionary res; res["pos"] = cur_pos; res["push"] = cur_pos - piv_pos; res["hit_floor"] = hit_floor; res["floor_y"] = max_floor_top_y;
 	res["floor_support_count"] = floor_support_count;
 	res["hit_ceiling"] = hit_ceiling; res["hit_wall"] = hit_wall; res["wall_normal"] = wall_norm; res["wall_hit_pt"] = wall_pt; res["wedged"] = is_wedged;
