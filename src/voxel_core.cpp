@@ -1,4 +1,3 @@
-
 #include "example_class.h"
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/base_material3d.hpp>
@@ -310,27 +309,34 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 	              (std::fabs(piv_basis.rows[1].x)+std::fabs(piv_basis.rows[1].y)+std::fabs(piv_basis.rows[1].z))*hr + skin,
 	              (std::fabs(piv_basis.rows[2].x)+std::fabs(piv_basis.rows[2].y)+std::fabs(piv_basis.rows[2].z))*hr + skin);
 	bool hit_floor = false, hit_ceiling = false, hit_wall = false;
+	int floor_support_count = 0;
 	float max_floor_top_y = -9999.0f, max_lift_y = 0.0f, max_drop_y = 0.0f;
 	Vector3 wall_norm(0, 0, 0), wall_pt = cur_pos;
 	const uint8_t* ids_r = voxel_ids.ptr(); const int32_t* vox_r = local_voxels_packed.ptr();
 	int count = local_voxels_packed.size() / 4;
+	float inset_x = MIN(v_ext.x * 0.45f, 0.022f);
+	float inset_z = MIN(v_ext.z * 0.45f, 0.022f);
 	for (int i = 0; i < count; ++i) {
 		Vector3 loc_c((vox_r[i*4]+0.5f)*frag_scale - half_ext.x, (vox_r[i*4+1]+0.5f)*frag_scale - half_ext.y, (vox_r[i*4+2]+0.5f)*frag_scale - half_ext.z);
 		Vector3 vw = cur_pos + cyd_b_mul(piv_basis, loc_c);
 		int lx_c = (int)std::floor((vw.x - gp.x) / voxel_scale), lz_c = (int)std::floor((vw.z - gp.z) / voxel_scale);
 		float bot_y = vw.y - v_ext.y; int ly_bot = (int)std::floor((bot_y - gp.y) / voxel_scale);
 		if (ly_bot >= 0 && ly_bot < size_y - 1) {
-			int lx0 = (int)std::floor((vw.x - v_ext.x + 0.004f - gp.x) / voxel_scale), lx1 = (int)std::floor((vw.x + v_ext.x - 0.004f - gp.x) / voxel_scale);
-			int lz0 = (int)std::floor((vw.z - v_ext.z + 0.004f - gp.z) / voxel_scale), lz1 = (int)std::floor((vw.z + v_ext.z - 0.004f - gp.z) / voxel_scale);
-			for (int lzt = lz0; lzt <= lz1; ++lzt)
-				for (int lxt = lx0; lxt <= lx1; ++lxt)
+			int lx0 = (int)std::floor((vw.x - v_ext.x + inset_x - gp.x) / voxel_scale), lx1 = (int)std::floor((vw.x + v_ext.x - inset_x - gp.x) / voxel_scale);
+			int lz0 = (int)std::floor((vw.z - v_ext.z + inset_z - gp.z) / voxel_scale), lz1 = (int)std::floor((vw.z + v_ext.z - inset_z - gp.z) / voxel_scale);
+			bool vox_has_floor = false;
+			for (int lzt = lz0; lzt <= lz1; ++lzt) {
+				for (int lxt = lx0; lxt <= lx1; ++lxt) {
 					if (is_solid_voxel_fast(ids_r, lxt, ly_bot, lzt) && !is_solid_voxel_fast(ids_r, lxt, ly_bot + 1, lzt)) {
 						float top_y = gp.y + (ly_bot + 1) * voxel_scale, req_lift = top_y - bot_y;
 						if (req_lift > 0.0f && req_lift <= 0.13f) {
 							if (req_lift > max_lift_y) max_lift_y = req_lift;
-							hit_floor = true; if (top_y > max_floor_top_y) max_floor_top_y = top_y;
+							hit_floor = true; vox_has_floor = true; if (top_y > max_floor_top_y) max_floor_top_y = top_y;
 						}
 					}
+				}
+			}
+			if (vox_has_floor) floor_support_count++;
 		}
 		float top_pt_y = vw.y + v_ext.y; int ly_top = (int)std::floor((top_pt_y - gp.y) / voxel_scale);
 		if (ly_top >= 1 && ly_top < size_y && is_solid_voxel_fast(ids_r, lx_c, ly_top, lz_c) && !is_solid_voxel_fast(ids_r, lx_c, ly_top - 1, lz_c)) {
@@ -376,6 +382,7 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 	if (wall_norm.length_squared() > 0.001f) wall_norm = wall_norm.normalized();
 	bool is_wedged = (push_px > 0.002f && push_nx > 0.002f) || (push_pz > 0.002f && push_nz > 0.002f) || (max_lift_y > 0.002f && max_drop_y > 0.002f);
 	Dictionary res; res["pos"] = cur_pos; res["push"] = cur_pos - piv_pos; res["hit_floor"] = hit_floor; res["floor_y"] = max_floor_top_y;
+	res["floor_support_count"] = floor_support_count;
 	res["hit_ceiling"] = hit_ceiling; res["hit_wall"] = hit_wall; res["wall_normal"] = wall_norm; res["wall_hit_pt"] = wall_pt; res["wedged"] = is_wedged;
 	return res;
 }
@@ -536,11 +543,11 @@ Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, in
 			}
 		}
 		int checked_seeds = 0;
-		for (size_t s = 0; s < seeds.size() && checked_seeds < 8; ++s) {
+		for (size_t s = 0; s < seeds.size() && checked_seeds < 20; ++s) {
 			int start_idx = seeds[s]; uint8_t spid = ids_w[start_idx];
 			if (spid == 0 || cyd_is_bedrock_or_core(spid) || s_bfs_anchored_stamp[start_idx] == pass_anchor_mark) continue;
 			checked_seeds++; s_bfs_cur_id++; int cur_mark = s_bfs_cur_id;
-			std::vector<int> comp; comp.reserve(24); std::queue<int> q; q.push(start_idx); s_bfs_stamp[start_idx] = cur_mark;
+			std::vector<int> comp; comp.reserve(68); std::queue<int> q; q.push(start_idx); s_bfs_stamp[start_idx] = cur_mark;
 			bool anchored = false;
 			while (!q.empty()) {
 				int c = q.front(); q.pop();
@@ -548,7 +555,7 @@ Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, in
 				int vx = c % size_x, vy = (c / size_x) % size_y, vz = c / (size_x * size_y); uint8_t cpid = ids_w[c];
 				if (cpid == 0) continue;
 				if (vy < min_dest_y || vy <= 6 || vx == 0 || vx == size_x - 1 || vz == 0 || vz == size_z - 1 || cyd_is_bedrock_or_core(cpid)) { anchored = true; break; }
-				comp.push_back(c); if ((int)comp.size() > 20) { anchored = true; break; }
+				comp.push_back(c); if ((int)comp.size() > 64) { anchored = true; break; }
 				for (int d = 0; d < 6; ++d) {
 					int nx = vx + dx6[d], ny = vy + dy6[d], nz = vz + dz6[d]; if (!is_valid_coord(nx, ny, nz)) continue;
 					int ni = get_index(nx, ny, nz); if (s_bfs_stamp[ni] == cur_mark) continue;
