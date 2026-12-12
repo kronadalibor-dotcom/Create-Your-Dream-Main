@@ -36,7 +36,7 @@ static inline float cyd_get_mat_mass_kg(uint8_t pid) {
 	if (pid == 1 || pid == 51 || pid == 7 || pid == 37 || pid == 38) return 0.040f;
 	if (pid == 34 || pid == 36) return 0.240f;
 	if (pid == 33) return 0.340f;
-	if (pid == 8 || pid == 17 || pid == 56) return 1.450f;
+	if (pid == 8 || pid == 17 || (pid >= 19 && pid <= 21) || pid == 56) return 1.450f;
 	if (pid >= 24 && pid <= 31) return 2.850f;
 	return 0.150f;
 }
@@ -806,12 +806,12 @@ Dictionary VoxelBody3D::evaluate_real_support_and_balance_v3(Vector3 piv_pos, Ba
 	return res;
 }
 
-Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels) {
+Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels, bool allow_tree_core) {
 	wake_up(); Vector3 gp = get_world_origin_safe();
 	int cx = (int)std::floor((world_hit_pos.x - gp.x) / voxel_scale), cy = (int)std::floor((world_hit_pos.y - gp.y) / voxel_scale), cz = (int)std::floor((world_hit_pos.z - gp.z) / voxel_scale);
 	uint8_t* ids_w = voxel_ids.ptrw(); int32_t* dur_w = voxel_durability.ptrw();
 	PackedInt32Array destroyed_voxels; std::vector<int> destroyed_indices;
-	int min_dest_y = 999999, contact_pid = 1; bool any_solid = false;
+	int min_dest_y = 999999, contact_pid = 1, core_hits = 0; bool any_solid = false;
 	for (int dz = -radius_lim; dz <= radius_lim; ++dz) {
 		for (int dy = -radius_lim; dy <= radius_lim; ++dy) {
 			for (int dx = -radius_lim; dx <= radius_lim; ++dx) {
@@ -819,12 +819,16 @@ Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, in
 				int vx = cx + dx, vy = cy + dy, vz = cz + dz;
 				if (vx < 0 || vx >= size_x || vy < 3 || vy >= size_y || vz < 0 || vz >= size_z) continue;
 				int idx = get_index(vx, vy, vz); uint8_t pid = ids_w[idx]; if (pid == 0) continue;
-				any_solid = true; contact_pid = pid; if (cyd_is_bedrock_or_core(pid)) continue;
+				any_solid = true; contact_pid = pid;
+				if (cyd_is_bedrock_or_core(pid)) {
+					if (!(allow_tree_core && pid == 33 && d2 <= 2 && core_hits < 4)) continue;
+				}
 				float atten = (d2 <= 1) ? 1.0f : ((d2 <= 3) ? 0.62f : 0.34f);
-				float ak = (pid == 34 || pid == 36) ? 20.0f : ((pid == 1 || pid == 51 || pid == 7) ? 14.0f : 4.0f);
+				float ak = (pid == 33) ? 28.0f : ((pid == 34 || pid == 36) ? 20.0f : ((pid == 1 || pid == 51 || pid == 7) ? 14.0f : 4.0f));
 				float net = base_damage * atten - ak; if (net <= 0.0f) continue;
 				dur_w[idx] -= (int32_t)std::round(net);
 				if (dur_w[idx] <= 0) {
+					if (pid == 33) core_hits++;
 					destroyed_voxels.push_back(chunk_gx_origin + vx); destroyed_voxels.push_back(vy); destroyed_voxels.push_back(chunk_gz_origin + vz); destroyed_voxels.push_back(pid);
 					destroyed_indices.push_back(idx); ids_w[idx] = 0; dur_w[idx] = 0;
 					if (vy < min_dest_y) min_dest_y = vy;
@@ -1307,7 +1311,7 @@ void VoxelBody3D::_bind_methods() {
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_ground_balance_v3", "b", "he", "phys_data"), &VoxelBody3D::evaluate_ground_balance_v3);
 	ClassDB::bind_method(D_METHOD("evaluate_real_support_and_balance_v3", "piv_pos", "piv_basis", "half_ext", "frag_scale", "local_voxels_packed", "phys_data"), &VoxelBody3D::evaluate_real_support_and_balance_v3);
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_support_points_balance_v3", "piv_pos", "piv_basis", "com_local", "mass_kg", "support_pts"), &VoxelBody3D::evaluate_support_points_balance_v3);
-	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels"), &VoxelBody3D::mine_crater_v3, DEFVAL(14));
+	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels", "allow_tree_core"), &VoxelBody3D::mine_crater_v3, DEFVAL(14), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector);
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector_async", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector_async);
 	ClassDB::bind_method(D_METHOD("set_world_seed", "world_seed"), &VoxelBody3D::set_world_seed);
