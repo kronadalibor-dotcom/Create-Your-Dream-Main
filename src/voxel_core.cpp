@@ -945,6 +945,7 @@ void VoxelBody3D::build_mesh_arrays() {
 		pending_vertices.resize(0);
 		pending_normals.resize(0);
 		pending_colors.resize(0);
+		pending_indices.resize(0);
 		return;
 	}
 	const uint8_t* ids_r = voxel_ids.ptr();
@@ -956,6 +957,7 @@ void VoxelBody3D::build_mesh_arrays() {
 		pending_vertices.resize(0);
 		pending_normals.resize(0);
 		pending_colors.resize(0);
+		pending_indices.resize(0);
 		return;
 	}
 	const int y_stride = size_x;
