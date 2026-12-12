@@ -411,7 +411,7 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 							hit_wall = true; wall_norm.z -= 1.0f; wall_pt = Vector3(gp.x + (lx + 0.5f)*voxel_scale, vw.y, wz0);
 						} else if (best_axis == 4) {
 							if (req_py > push_py) push_py = req_py;
-							hit_floor = true; if (wy1 > max_floor_top_y) max_floor_top_y = wy1;
+							if (wy1 > max_floor_top_y) max_floor_top_y = wy1;
 						}
 					}
 				}
