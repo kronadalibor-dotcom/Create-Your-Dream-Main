@@ -1090,23 +1090,29 @@ void VoxelBody3D::build_mesh_arrays() {
 		}
 	}
 	const int64_t qcount = (int64_t)quads.size();
-	const int64_t vcount = qcount * 6;
+	const int64_t vcount = qcount * 4;
+	const int64_t icount = qcount * 6;
 	pending_vertices.resize(vcount);
 	pending_normals.resize(vcount);
 	pending_colors.resize(vcount);
+	pending_indices.resize(icount);
 	if (vcount > 0) {
 		Vector3* pv = pending_vertices.ptrw();
 		Vector3* pn = pending_normals.ptrw();
 		Color* pc = pending_colors.ptrw();
+		int32_t* pi = pending_indices.ptrw();
 		for (int64_t qi = 0; qi < qcount; ++qi) {
 			const MeshQuad& q = quads[(size_t)qi];
-			int64_t b = qi * 6;
-			pv[b + 0] = q.v0; pv[b + 1] = q.v1; pv[b + 2] = q.v2;
-			pv[b + 3] = q.v0; pv[b + 4] = q.v2; pv[b + 5] = q.v3;
-			for (int j = 0; j < 6; ++j) {
-				pn[b + j] = q.norm;
-				pc[b + j] = q.col;
+			const int64_t vb = qi * 4;
+			const int64_t ib = qi * 6;
+			const int32_t vbase = (int32_t)vb;
+			pv[vb + 0] = q.v0; pv[vb + 1] = q.v1; pv[vb + 2] = q.v2; pv[vb + 3] = q.v3;
+			for (int j = 0; j < 4; ++j) {
+				pn[vb + j] = q.norm;
+				pc[vb + j] = q.col;
 			}
+			pi[ib + 0] = vbase + 0; pi[ib + 1] = vbase + 1; pi[ib + 2] = vbase + 2;
+			pi[ib + 3] = vbase + 0; pi[ib + 4] = vbase + 2; pi[ib + 5] = vbase + 3;
 		}
 	}
 }
@@ -1120,11 +1126,15 @@ void VoxelBody3D::commit_mesh_arrays() {
 		sa[Mesh::ARRAY_VERTEX] = pending_vertices;
 		sa[Mesh::ARRAY_NORMAL] = pending_normals;
 		sa[Mesh::ARRAY_COLOR] = pending_colors;
+		if (pending_indices.size() > 0) {
+			sa[Mesh::ARRAY_INDEX] = pending_indices;
+		}
 		voxel_mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, sa);
 	}
 	pending_vertices.resize(0);
 	pending_normals.resize(0);
 	pending_colors.resize(0);
+	pending_indices.resize(0);
 	async_generation_ready.store(false, std::memory_order_release);
 }
 
