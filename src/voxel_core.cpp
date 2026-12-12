@@ -974,9 +974,6 @@ void VoxelBody3D::build_mesh_arrays() {
 		int hp_b = 4; if (has_dur) { int32_t md = PixelDatabase::get_pixel_fast(id).max_durability; hp_b = (md > 0) ? CLAMP((dur_r[idx] * 4) / md, 1, 4) : 4; }
 		int grain = 1;
 		if (id == 34 || id == 33 || id == 36) grain = (int)(cyd_fast_hash(x, y / 3, z, 11) * 3.0f);
-		else if (id == 35) grain = (int)(cyd_fast_hash(x >> 2, y >> 2, z >> 2, 17) * 2.0f);
-		else if (id == 51 || id == 1 || id == 17) grain = (int)(cyd_fast_hash(x >> 3, y >> 2, z >> 3, 17) * 2.0f);
-		if (y + 1 < size_y && (ids_r[idx + y_stride + (x + 1 < size_x ? 1 : 0)] != 0 || ids_r[idx + y_stride + (z + 1 < size_z ? z_stride : 0)] != 0)) grain = MAX(0, grain - 1);
 		return ((uint16_t)id << 3) | (uint16_t)CLAMP(hp_b * 2 + grain - 2, 1, 7);
 	};
 	auto key_to_color = [&](uint16_t key, float dir_light) -> Color {
