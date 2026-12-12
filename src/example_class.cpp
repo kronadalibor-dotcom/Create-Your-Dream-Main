@@ -508,6 +508,7 @@ static void build_distant_horizon_arrays_internal(
 void VoxelBody3D::generate_distant_horizon_mesh_async(float center_wx, float center_wz, float inner_radius) {
 	async_generation_ready.store(false, std::memory_order_release);
 	async_generation_busy.store(true, std::memory_order_release);
+	pending_indices.resize(0);
 	build_distant_horizon_arrays_internal(
 		center_wx, center_wz, inner_radius, voxel_scale, cached_world_seed,
 		pending_vertices, pending_normals, pending_colors
