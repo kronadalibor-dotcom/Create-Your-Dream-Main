@@ -111,6 +111,8 @@ public:
 	static Dictionary resolve_debris_pair_v3(Vector3 pos1, Basis b1, Vector3 he1, float fs1, PackedInt32Array vox1_packed, Vector3 pos2, Basis b2, Vector3 he2, float fs2, PackedInt32Array vox2_packed, float skin = 0.0006f);
 	static Dictionary analyze_debris_body_v3(PackedInt32Array local_voxels_packed, Vector3i grid_size, float frag_scale, Vector3 half_ext);
 	static Dictionary evaluate_ground_balance_v3(Basis b, Vector3 he, Dictionary phys_data);
+	Dictionary evaluate_real_support_and_balance_v3(Vector3 piv_pos, Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, Dictionary phys_data) const;
+	static Dictionary evaluate_support_points_balance_v3(Vector3 piv_pos, Basis piv_basis, Vector3 com_local, float mass_kg, PackedVector3Array support_pts);
 	Dictionary mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels = 14);
 
 	void generate_biome1_sector(int chunk_x, int chunk_z, int world_seed);
