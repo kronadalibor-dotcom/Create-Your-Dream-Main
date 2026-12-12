@@ -63,7 +63,7 @@ void VoxelBody3D::build_single_tree_archetype(int idx) {
 				for (int dx = -ir; dx <= ir; ++dx) {
 					float d2 = (dx*dx + dy*dy*1.4f + dz*dz) / (rad*rad);
 					int vx = (int)cx + dx, vy = (int)cy + dy, vz = (int)cz + dz;
-					if (d2 <= 1.0f && cyd_fast_hash(vx, vy, vz, seed + 77) > (d2 * 0.45f)) {
+					if (d2 <= 1.0f && (d2 <= 0.68f || cyd_fast_hash(vx, vy, vz, seed + 77) > ((d2 - 0.68f) * 1.45f))) {
 						if (t_get(vx, vy, vz) == 0) t_set(vx, vy, vz, 35);
 					}
 				}
@@ -482,12 +482,12 @@ static void build_distant_horizon_arrays_internal(
 		}
 	};
 
-	// Ring 2 (Mid-LOD): 4.8m grid cells out to 420m with -0.22m transition bias so zero z-fighting with Ring 1
+	// Ring 2 (Mid-LOD): 7.2m grid cells out to 420m with -0.22m transition bias so zero z-fighting with Ring 1
 	float r2_min = MAX(inner_radius - 8.0f, 68.0f);
-	append_annular_ring(r2_min, 420.0f, 4.8f, -0.22f, 4.5f);
+	append_annular_ring(r2_min, 420.0f, 7.2f, -0.22f, 4.5f);
 
-	// Ring 3 (Far-Horizon Macro-LOD): 24.0m grid cells from 408m to 2200m in the same single draw call
-	append_annular_ring(408.0f, 2200.0f, 24.0f, -0.45f, 9.0f);
+	// Ring 3 (Far-Horizon Macro-LOD): 36.0m grid cells from 408m to 2200m in the same single draw call
+	append_annular_ring(408.0f, 2200.0f, 36.0f, -0.45f, 9.0f);
 
 	const int64_t vc = (int64_t)verts.size();
 	out_v.resize(vc);
