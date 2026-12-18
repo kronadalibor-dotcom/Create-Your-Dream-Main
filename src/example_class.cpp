@@ -273,16 +273,73 @@ void VoxelBody3D::generate_biome1_voxels_internal(int chunk_x, int chunk_z, int 
 				int arch_id = ((arch_h == INT32_MIN) ? 0 : std::abs(arch_h)) % MAX(1, arch_count);
 				stamp_cached_tree_in_sector(gx_min, gz_min, tgx, tgz, tby, arch_id);
 			}
-			if (cyd_fast_hash(tcx, 59, tcz, world_seed) < 0.35f) {
-				int rgx = tcx * CELL + 10 + (int)(cyd_fast_hash(tcx, 61, tcz, world_seed) * 12.0f);
-				int rgz = tcz * CELL + 62 + (int)(cyd_fast_hash(tcx, 67, tcz, world_seed) * 12.0f);
-				if (rgx + 10 >= gx_min && rgx - 10 < gx_min + size_x && rgz + 10 >= gz_min && rgz - 10 < gz_min + size_z) {
+			if (cyd_fast_hash(tcx, 59, tcz, world_seed) < 0.42f) {
+				int rgx = tcx * CELL + 10 + (int)(cyd_fast_hash(tcx, 61, tcz, world_seed) * 14.0f);
+				int rgz = tcz * CELL + 60 + (int)(cyd_fast_hash(tcx, 67, tcz, world_seed) * 14.0f);
+				if (rgx + 12 >= gx_min && rgx - 12 < gx_min + size_x && rgz + 12 >= gz_min && rgz - 12 < gz_min + size_z) {
 					int ry_base = cyd_get_global_terrain_y(rgx, rgz, world_seed);
-					for (int dz = -7; dz <= 7; ++dz)
-						for (int dy = -3; dy <= 7; ++dy)
-							for (int dx = -7; dx <= 7; ++dx)
-								if ((dx*dx)/45.0f + (dy*dy)/28.0f + (dz*dz)/42.0f <= 1.0f)
-									set_voxel(rgx + dx - gx_min, ry_base + dy, rgz + dz - gz_min, (dy > 3) ? 56 : 17);
+					uint32_t rh = ((uint32_t)tcx * 19349663u) ^ ((uint32_t)tcz * 73856093u) ^ (uint32_t)world_seed;
+					int rock_type = (int)(rh % 6u);
+					bool swap_xz = ((rh >> 3) & 1u) != 0u;
+					for (int dz = -9; dz <= 9; ++dz) {
+						for (int dy = -3; dy <= 14; ++dy) {
+							for (int dx = -9; dx <= 9; ++dx) {
+								int lx = swap_xz ? dz : dx;
+								int lz = swap_xz ? dx : dz;
+								float n = (cyd_fast_hash(rgx + dx, ry_base + dy, rgz + dz, world_seed + 131) - 0.5f) * 0.34f;
+								bool solid = false;
+								if (rock_type == 0) {
+									// 0: Nagy csúcsos, rétegzett sziklatorony (Tall Jagged Spire)
+									if (dy <= 13) {
+										float taper = MAX(0.18f, 1.0f - (float)MAX(0, dy) / 14.5f);
+										float rx = 6.2f * taper, rz = 5.4f * taper;
+										float d = (lx * lx) / (rx * rx) + (lz * lz) / (rz * rz);
+										solid = (d + n <= 1.0f);
+									}
+								} else if (rock_type == 1) {
+									// 1: Lyukas szikla / kőkapu (Natural Rock Arch with real see-through hole)
+									if (dy <= 8) {
+										float outer = (lx * lx) / 64.0f + (dy * dy) / 58.0f + (lz * lz) / 26.0f;
+										bool in_hole = (std::abs(lx) <= 2 && dy >= 1 && dy <= 4 && std::abs(lz) <= 5);
+										solid = (outer + n * 0.6f <= 1.0f) && !in_hole;
+									}
+								} else if (rock_type == 2) {
+									// 2: Lépcsős / áthajló sziklapad (Terraced Overhang)
+									if (dy <= 9) {
+										float shift_x = (dy >= 4) ? 2.2f : 0.0f;
+										float rx = (dy >= 6) ? 6.8f : ((dy >= 3) ? 5.2f : 6.0f);
+										float d = ((lx - shift_x) * (lx - shift_x)) / (rx * rx) + (lz * lz) / 24.0f;
+										solid = (d + n * 0.7f <= 1.0f);
+									}
+								} else if (rock_type == 3) {
+									// 3: Kettéhasadt ikercsúcs (Twin-Peak Split Boulder)
+									if (dy <= 10) {
+										float d1 = ((lx + 3.2f) * (lx + 3.2f)) / 18.0f + (dy * dy) / 68.0f + (lz * lz) / 20.0f;
+										float d2 = ((lx - 3.2f) * (lx - 3.2f)) / 16.0f + ((dy - 1) * (dy - 1)) / 52.0f + (lz * lz) / 18.0f;
+										bool cleft = (std::abs(lx) <= 1 && dy >= 2);
+										solid = ((d1 + n <= 1.0f) || (d2 + n <= 1.0f)) && !cleft;
+									}
+								} else if (rock_type == 4) {
+									// 4: Lapos tetejű mohás sziklatömb (Wide Mossy Outcrop)
+									if (dy <= 6) {
+										solid = ((lx * lx) / 48.0f + (dy * dy) / 30.0f + (lz * lz) / 44.0f + n * 0.5f <= 1.0f);
+									}
+								} else {
+									// 5: Átlyukasztott üreges szikla (Perforated Asymmetrical Boulder)
+									if (dy <= 8) {
+										float outer = (lx * lx) / 46.0f + (dy * dy) / 42.0f + (lz * lz) / 40.0f;
+										int hx = lx - 1, hy = dy - 3;
+										bool hole = (hx * hx + hy * hy <= 4);
+										solid = (outer + n * 0.65f <= 1.0f) && !hole;
+									}
+								}
+								if (solid) {
+									uint8_t rpid = (dy > 3 && n > 0.04f) ? 56 : ((dy > 7 || (std::abs(dx + dz) % 5 == 0)) ? 19 : 17);
+									set_voxel(rgx + dx - gx_min, ry_base + dy, rgz + dz - gz_min, rpid);
+								}
+							}
+						}
+					}
 				}
 			}
 		}
