@@ -57,6 +57,7 @@ private:
 	PackedByteArray voxel_ids;
 	PackedInt32Array voxel_durability, voxel_heat, pending_indices;
 	PackedVector3Array pending_vertices, pending_normals;
+	PackedVector2Array pending_uvs;
 	PackedColorArray pending_colors;
 	std::atomic<bool> async_generation_busy;
 	std::atomic<bool> async_generation_ready;
@@ -114,6 +115,7 @@ public:
 	Dictionary evaluate_real_support_and_balance_v3(Vector3 piv_pos, Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, Dictionary phys_data) const;
 	static Dictionary evaluate_support_points_balance_v3(Vector3 piv_pos, Basis piv_basis, Vector3 com_local, float mass_kg, PackedVector3Array support_pts);
 	Dictionary mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels = 14, bool allow_tree_core = false, bool defer_rebuild = false);
+	Dictionary evaluate_and_extract_tree_collapse_v3(Vector3 world_hit_pos);
 
 	void generate_biome1_sector(int chunk_x, int chunk_z, int world_seed);
 	void generate_biome1_sector_async(int chunk_x, int chunk_z, int world_seed);
