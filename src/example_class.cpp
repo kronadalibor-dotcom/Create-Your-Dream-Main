@@ -273,7 +273,7 @@ void VoxelBody3D::generate_biome1_voxels_internal(int chunk_x, int chunk_z, int 
 				int arch_id = ((arch_h == INT32_MIN) ? 0 : std::abs(arch_h)) % MAX(1, arch_count);
 				stamp_cached_tree_in_sector(gx_min, gz_min, tgx, tgz, tby, arch_id);
 			}
-			if (cyd_fast_hash(tcx, 59, tcz, world_seed) < 0.42f) {
+			if (cyd_fast_hash(tcx, 59, tcz, world_seed) < 0.38f) {
 				int rgx = tcx * CELL + 10 + (int)(cyd_fast_hash(tcx, 61, tcz, world_seed) * 14.0f);
 				int rgz = tcz * CELL + 60 + (int)(cyd_fast_hash(tcx, 67, tcz, world_seed) * 14.0f);
 				if (rgx + 12 >= gx_min && rgx - 12 < gx_min + size_x && rgz + 12 >= gz_min && rgz - 12 < gz_min + size_z) {
@@ -282,59 +282,65 @@ void VoxelBody3D::generate_biome1_voxels_internal(int chunk_x, int chunk_z, int 
 					int rock_type = (int)(rh % 6u);
 					bool swap_xz = ((rh >> 3) & 1u) != 0u;
 					for (int dz = -9; dz <= 9; ++dz) {
-						for (int dy = -3; dy <= 14; ++dy) {
+						for (int dy = -3; dy <= 18; ++dy) {
 							for (int dx = -9; dx <= 9; ++dx) {
 								int lx = swap_xz ? dz : dx;
 								int lz = swap_xz ? dx : dz;
 								float n = (cyd_fast_hash(rgx + dx, ry_base + dy, rgz + dz, world_seed + 131) - 0.5f) * 0.34f;
 								bool solid = false;
 								if (rock_type == 0) {
-									// 0: Nagy csúcsos, rétegzett sziklatorony (Tall Jagged Spire)
-									if (dy <= 13) {
-										float taper = MAX(0.18f, 1.0f - (float)MAX(0, dy) / 14.5f);
-										float rx = 6.2f * taper, rz = 5.4f * taper;
-										float d = (lx * lx) / (rx * rx) + (lz * lz) / (rz * rz);
+									// 0: Hegyes, rétegzett sziklatorony (Sharp 1.8m Jagged Needle Spire)
+									if (dy <= 17) {
+										float taper = MAX(0.11f, 1.0f - (float)MAX(0, dy) / 18.0f);
+										float tilt_x = (dy > 0) ? (dy * 0.14f) : 0.0f;
+										float rx = 5.8f * taper, rz = 4.6f * taper;
+										float d = ((lx - tilt_x) * (lx - tilt_x)) / (rx * rx) + (lz * lz) / (rz * rz);
 										solid = (d + n <= 1.0f);
 									}
 								} else if (rock_type == 1) {
 									// 1: Lyukas szikla / kőkapu (Natural Rock Arch with real see-through hole)
-									if (dy <= 8) {
-										float outer = (lx * lx) / 64.0f + (dy * dy) / 58.0f + (lz * lz) / 26.0f;
-										bool in_hole = (std::abs(lx) <= 2 && dy >= 1 && dy <= 4 && std::abs(lz) <= 5);
-										solid = (outer + n * 0.6f <= 1.0f) && !in_hole;
+									if (dy <= 10) {
+										float outer = (lx * lx) / 68.0f + (dy * dy) / 76.0f + (lz * lz) / 26.0f;
+										bool in_hole = (std::abs(lx) <= 2 && dy >= 1 && dy <= 5 && std::abs(lz) <= 5);
+										solid = (outer + n * 0.55f <= 1.0f) && !in_hole;
 									}
 								} else if (rock_type == 2) {
-									// 2: Lépcsős / áthajló sziklapad (Terraced Overhang)
-									if (dy <= 9) {
-										float shift_x = (dy >= 4) ? 2.2f : 0.0f;
-										float rx = (dy >= 6) ? 6.8f : ((dy >= 3) ? 5.2f : 6.0f);
-										float d = ((lx - shift_x) * (lx - shift_x)) / (rx * rx) + (lz * lz) / 24.0f;
-										solid = (d + n * 0.7f <= 1.0f);
+									// 2: Ferde éles pengeszikla / kristálytömb (Slanted Razor Ridge & Side Spike)
+									if (dy <= 15) {
+										float main_peak = ((lx - dy * 0.25f) * (lx - dy * 0.25f)) / MAX(2.0f, 30.0f - dy * 1.6f) + (lz * lz) / MAX(1.8f, 18.0f - dy * 0.9f);
+										float side_peak = ((lx + 3.0f) * (lx + 3.0f)) / MAX(1.6f, 14.0f - dy * 1.3f) + ((lz - 2.0f) * (lz - 2.0f)) / MAX(1.6f, 12.0f - dy * 1.1f);
+										solid = (main_peak + n <= 1.0f) || (dy <= 9 && side_peak + n <= 1.0f);
 									}
 								} else if (rock_type == 3) {
-									// 3: Kettéhasadt ikercsúcs (Twin-Peak Split Boulder)
-									if (dy <= 10) {
-										float d1 = ((lx + 3.2f) * (lx + 3.2f)) / 18.0f + (dy * dy) / 68.0f + (lz * lz) / 20.0f;
-										float d2 = ((lx - 3.2f) * (lx - 3.2f)) / 16.0f + ((dy - 1) * (dy - 1)) / 52.0f + (lz * lz) / 18.0f;
+									// 3: Kettéhasadt hegyes ikercsúcs (Twin-Peak Sharp Split Spire)
+									if (dy <= 14) {
+										float t1 = MAX(0.16f, 1.0f - (float)MAX(0, dy) / 14.5f);
+										float t2 = MAX(0.16f, 1.0f - (float)MAX(0, dy) / 11.5f);
+										float d1 = ((lx + 3.2f) * (lx + 3.2f)) / (16.0f * t1) + (lz * lz) / (18.0f * t1);
+										float d2 = ((lx - 3.2f) * (lx - 3.2f)) / (14.0f * t2) + (lz * lz) / (15.0f * t2);
 										bool cleft = (std::abs(lx) <= 1 && dy >= 2);
-										solid = ((d1 + n <= 1.0f) || (d2 + n <= 1.0f)) && !cleft;
+										solid = ((d1 + n <= 1.0f) || (dy <= 11 && d2 + n <= 1.0f)) && !cleft;
 									}
 								} else if (rock_type == 4) {
-									// 4: Lapos tetejű mohás sziklatömb (Wide Mossy Outcrop)
-									if (dy <= 6) {
-										solid = ((lx * lx) / 48.0f + (dy * dy) / 30.0f + (lz * lz) / 44.0f + n * 0.5f <= 1.0f);
+									// 4: Áthajló, lépcsős sziklaperem (Terraced Cliff Overhang)
+									if (dy <= 10) {
+										float shift_x = (dy >= 4) ? 2.6f : 0.0f;
+										float rx = (dy >= 6) ? 6.8f : ((dy >= 3) ? 5.0f : 5.8f);
+										float d = ((lx - shift_x) * (lx - shift_x)) / (rx * rx) + (lz * lz) / 22.0f;
+										solid = (d + n * 0.65f <= 1.0f);
 									}
 								} else {
-									// 5: Átlyukasztott üreges szikla (Perforated Asymmetrical Boulder)
-									if (dy <= 8) {
-										float outer = (lx * lx) / 46.0f + (dy * dy) / 42.0f + (lz * lz) / 40.0f;
+									// 5: Átlyukasztott, csipkézett üreges szikla (Perforated Jagged Crag)
+									if (dy <= 12) {
+										float outer = (lx * lx) / 48.0f + (dy * dy) / 72.0f + (lz * lz) / 38.0f;
 										int hx = lx - 1, hy = dy - 3;
 										bool hole = (hx * hx + hy * hy <= 4);
 										solid = (outer + n * 0.65f <= 1.0f) && !hole;
 									}
 								}
 								if (solid) {
-									uint8_t rpid = (dy > 3 && n > 0.04f) ? 56 : ((dy > 7 || (std::abs(dx + dz) % 5 == 0)) ? 19 : 17);
+									int band = (dy + (int)std::floor(n * 4.0f)) % 5;
+									uint8_t rpid = (dy >= 10) ? 21 : ((band == 0 || dy <= 1) ? 19 : ((band == 2) ? 20 : ((dy >= 4 && n > 0.08f) ? 56 : 17)));
 									set_voxel(rgx + dx - gx_min, ry_base + dy, rgz + dz - gz_min, rpid);
 								}
 							}
