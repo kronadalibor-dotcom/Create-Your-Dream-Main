@@ -810,21 +810,47 @@ Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, in
 	wake_up(); Vector3 gp = get_world_origin_safe();
 	int cx = (int)std::floor((world_hit_pos.x - gp.x) / voxel_scale), cy = (int)std::floor((world_hit_pos.y - gp.y) / voxel_scale), cz = (int)std::floor((world_hit_pos.z - gp.z) / voxel_scale);
 	uint8_t* ids_w = voxel_ids.ptrw(); int32_t* dur_w = voxel_durability.ptrw();
+	const int r_box = CLAMP(radius_lim, 0, 3);
+	const int side = r_box * 2 + 1;
+	bool pre_exposed[343];
+	const int dx6_p[6] = {1,-1,0,0,0,0}, dy6_p[6] = {0,0,1,-1,0,0}, dz6_p[6] = {0,0,0,0,1,-1};
+	for (int dz = -r_box; dz <= r_box; ++dz) {
+		for (int dy = -r_box; dy <= r_box; ++dy) {
+			for (int dx = -r_box; dx <= r_box; ++dx) {
+				int bi = (dx + r_box) + side * ((dy + r_box) + side * (dz + r_box));
+				int vx = cx + dx, vy = cy + dy, vz = cz + dz;
+				bool exp_air = false;
+				if (is_valid_coord(vx, vy, vz) && ids_w[get_index(vx, vy, vz)] != 0) {
+					for (int d = 0; d < 6; ++d) {
+						int nx = vx + dx6_p[d], ny = vy + dy6_p[d], nz = vz + dz6_p[d];
+						if (!is_valid_coord(nx, ny, nz)) { exp_air = true; break; }
+						uint8_t np = ids_w[get_index(nx, ny, nz)];
+						if (np == 0 || np == 52 || np == 54 || np == 55) { exp_air = true; break; }
+					}
+				}
+				pre_exposed[bi] = exp_air;
+			}
+		}
+	}
 	PackedInt32Array destroyed_voxels; std::vector<int> destroyed_indices;
 	int min_dest_y = 999999, contact_pid = 1, core_hits = 0; bool any_solid = false;
-	for (int dz = -radius_lim; dz <= radius_lim; ++dz) {
-		for (int dy = -radius_lim; dy <= radius_lim; ++dy) {
-			for (int dx = -radius_lim; dx <= radius_lim; ++dx) {
+	for (int dz = -r_box; dz <= r_box; ++dz) {
+		for (int dy = -r_box; dy <= r_box; ++dy) {
+			for (int dx = -r_box; dx <= r_box; ++dx) {
 				int d2 = dx*dx + dy*dy + dz*dz; if (d2 > radius_sq) continue;
 				int vx = cx + dx, vy = cy + dy, vz = cz + dz;
 				if (vx < 0 || vx >= size_x || vy < 3 || vy >= size_y || vz < 0 || vz >= size_z) continue;
 				int idx = get_index(vx, vy, vz); uint8_t pid = ids_w[idx]; if (pid == 0) continue;
 				any_solid = true; contact_pid = pid;
-				if (cyd_is_bedrock_or_core(pid)) {
-					if (!(allow_tree_core && pid == 33 && d2 <= 2 && core_hits < 4)) continue;
+				int bi = (dx + r_box) + side * ((dy + r_box) + side * (dz + r_box));
+				if ((pid == 33 || pid == 34 || pid == 36) && !pre_exposed[bi]) {
+					continue;
 				}
-				float atten = (d2 <= 1) ? 1.0f : ((d2 <= 3) ? 0.62f : 0.34f);
-				float ak = (pid == 33) ? 28.0f : ((pid == 34 || pid == 36) ? 20.0f : ((pid == 1 || pid == 51 || pid == 7) ? 14.0f : 4.0f));
+				if (cyd_is_bedrock_or_core(pid)) {
+					if (!(allow_tree_core && pid == 33 && core_hits < 4)) continue;
+				}
+				float atten = (d2 <= 1) ? 1.0f : ((d2 <= 3) ? 0.68f : 0.38f);
+				float ak = (pid == 33) ? 24.0f : ((pid == 34 || pid == 36) ? 18.0f : ((pid == 1 || pid == 51 || pid == 7) ? 14.0f : 4.0f));
 				float net = base_damage * atten - ak; if (net <= 0.0f) continue;
 				dur_w[idx] -= (int32_t)std::round(net);
 				if (dur_w[idx] <= 0) {
@@ -910,6 +936,235 @@ Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, in
 	return res;
 }
 
+Dictionary VoxelBody3D::evaluate_and_extract_tree_collapse_v3(Vector3 world_hit_pos) {
+	Dictionary res;
+	res["collapsed"] = false;
+	res["snapped_by_weight"] = false;
+	res["touches_border"] = false;
+	wake_up();
+	Vector3 gp = get_world_origin_safe();
+	int cx = (int)std::floor((world_hit_pos.x - gp.x) / voxel_scale);
+	int cy = (int)std::floor((world_hit_pos.y - gp.y) / voxel_scale);
+	int cz = (int)std::floor((world_hit_pos.z - gp.z) / voxel_scale);
+	uint8_t* ids_w = voxel_ids.ptrw();
+	int32_t* dur_w = voxel_durability.ptrw();
+
+	auto is_wood = [](uint8_t p) -> bool { return (p == 33 || p == 34 || p == 36); };
+	auto is_tree_mat = [](uint8_t p) -> bool { return (p == 33 || p == 34 || p == 35 || p == 36 || p == 37 || p == 38); };
+
+	// Keresünk faanyag-magokat a vágási pont felett (amiből kiderül, van-e még felfelé törzs/korona)
+	std::vector<int> upper_seeds;
+	for (int dy = 1; dy <= 7; ++dy) {
+		int vy = cy + dy;
+		if (vy < 3 || vy >= size_y) continue;
+		for (int dz = -6; dz <= 6; ++dz) {
+			int vz = cz + dz;
+			if (vz < 0 || vz >= size_z) continue;
+			for (int dx = -6; dx <= 6; ++dx) {
+				int vx = cx + dx;
+				if (vx < 0 || vx >= size_x) continue;
+				int idx = get_index(vx, vy, vz);
+				if (ids_w[idx] == 33 || ids_w[idx] == 34) upper_seeds.push_back(idx);
+			}
+		}
+		if (!upper_seeds.empty()) break;
+	}
+	if (upper_seeds.empty()) return res;
+
+	int x0 = MAX(0, cx - 32), x1 = MIN(size_x - 1, cx + 32);
+	int z0 = MAX(0, cz - 32), z1 = MIN(size_z - 1, cz + 32);
+	int y0 = 1, y1 = MIN(size_y - 1, cy + 92);
+
+	int total = size_x * size_y * size_z;
+	if ((int)s_bfs_stamp.size() < total) s_bfs_stamp.assign(total, 0);
+	s_bfs_cur_id++;
+	int wood_mark = s_bfs_cur_id;
+
+	std::queue<int> q;
+	for (int s_idx : upper_seeds) {
+		if (s_bfs_stamp[s_idx] != wood_mark) {
+			s_bfs_stamp[s_idx] = wood_mark;
+			q.push(s_idx);
+		}
+	}
+
+	const int dx6[6] = {1,-1,0,0,0,0}, dy6[6] = {0,0,1,-1,0,0}, dz6[6] = {0,0,0,0,1,-1};
+	const int sl_min_y = MAX(2, cy - 6), sl_max_y = MIN(size_y - 2, cy + 6);
+	const int sl_count = sl_max_y - sl_min_y + 1;
+	std::vector<int> sl_core(sl_count, 0), sl_bark(sl_count, 0);
+	std::vector<double> sl_sx(sl_count, 0.0), sl_sz(sl_count, 0.0);
+	std::vector<std::vector<int>> sl_vox(sl_count);
+
+	bool touches_ground = false;
+	int upper_wood_n = 0;
+	double up_com_x = 0.0, up_com_z = 0.0;
+
+	while (!q.empty()) {
+		int c = q.front(); q.pop();
+		int vx = c % size_x, vy = (c / size_x) % size_y, vz = c / (size_x * size_y);
+		uint8_t p = ids_w[c];
+		if (vy <= 4) touches_ground = true;
+		if (vy >= cy + 2) {
+			upper_wood_n++;
+			up_com_x += vx;
+			up_com_z += vz;
+		}
+		if (vy >= sl_min_y && vy <= sl_max_y && abs(vx - cx) <= 10 && abs(vz - cz) <= 10) {
+			int si = vy - sl_min_y;
+			if (p == 33) sl_core[si]++;
+			else sl_bark[si]++;
+			sl_sx[si] += vx; sl_sz[si] += vz;
+			sl_vox[si].push_back(c);
+		}
+		if (vy >= 1) {
+			uint8_t bp = ids_w[get_index(vx, vy - 1, vz)];
+			if (bp != 0 && !is_tree_mat(bp) && bp != 52 && bp != 54 && bp != 55) touches_ground = true;
+		}
+		for (int d = 0; d < 6; ++d) {
+			int nx = vx + dx6[d], ny = vy + dy6[d], nz = vz + dz6[d];
+			if (nx < x0 || nx > x1 || ny < y0 || ny > y1 || nz < z0 || nz > z1) continue;
+			int ni = get_index(nx, ny, nz);
+			if (s_bfs_stamp[ni] == wood_mark) continue;
+			if (is_wood(ids_w[ni])) {
+				s_bfs_stamp[ni] = wood_mark;
+				q.push(ni);
+			}
+		}
+	}
+
+	if (upper_wood_n < 12) return res;
+	up_com_x /= (double)upper_wood_n;
+	up_com_z /= (double)upper_wood_n;
+
+	bool collapsed = false;
+	bool snapped_by_weight = false;
+	int cut_y = cy;
+	double neck_cx = cx, neck_cz = cz;
+	PackedInt32Array snapped_voxels;
+
+	if (!touches_ground) {
+		collapsed = true;
+	} else {
+		float min_cap = 999999.0f;
+		int best_si = -1;
+		for (int si = 0; si < sl_count; ++si) {
+			int tot_sl = sl_core[si] + sl_bark[si];
+			if (tot_sl <= 0) continue;
+			float cap = (float)sl_core[si] * 1.0f + (float)sl_bark[si] * 0.38f;
+			if (cap < min_cap) {
+				min_cap = cap;
+				best_si = si;
+			}
+		}
+		if (best_si >= 0) {
+			int tot_b = sl_core[best_si] + sl_bark[best_si];
+			neck_cx = sl_sx[best_si] / (double)tot_b;
+			neck_cz = sl_sz[best_si] / (double)tot_b;
+			float ecc = (float)std::sqrt((up_com_x - neck_cx)*(up_com_x - neck_cx) + (up_com_z - neck_cz)*(up_com_z - neck_cz));
+			float load_req = MAX(13.0f, (float)upper_wood_n * 0.015f) * (1.0f + ecc * 0.14f);
+			if (min_cap < load_req && min_cap < 28.0f) {
+				collapsed = true;
+				snapped_by_weight = true;
+				cut_y = sl_min_y + best_si;
+				for (int s_idx : sl_vox[best_si]) {
+					int vx = s_idx % size_x, vy = (s_idx / size_x) % size_y, vz = s_idx / (size_x * size_y);
+					snapped_voxels.push_back(chunk_gx_origin + vx);
+					snapped_voxels.push_back(vy);
+					snapped_voxels.push_back(chunk_gz_origin + vz);
+					snapped_voxels.push_back(ids_w[s_idx]);
+					ids_w[s_idx] = 0; dur_w[s_idx] = 0;
+				}
+			}
+		}
+	}
+
+	if (!collapsed) return res;
+
+	// Kivágott vagy elroppant teljes felső faanyag + lombkorona összegyűjtése
+	s_bfs_cur_id++;
+	int ext_mark = s_bfs_cur_id;
+	std::queue<int> eq;
+	int min_ext_y = snapped_by_weight ? (cut_y + 1) : MAX(2, cy - 8);
+	for (int s_idx : upper_seeds) {
+		int vy = (s_idx / size_x) % size_y;
+		if (vy >= min_ext_y && ids_w[s_idx] != 0) {
+			s_bfs_stamp[s_idx] = ext_mark;
+			eq.push(s_idx);
+		}
+	}
+	if (eq.empty()) {
+		for (int dy = 1; dy <= 10; ++dy) {
+			int vy = cut_y + dy;
+			if (vy >= size_y) break;
+			for (int dz = -8; dz <= 8; ++dz) {
+				int vz = cz + dz; if (vz < 0 || vz >= size_z) continue;
+				for (int dx = -8; dx <= 8; ++dx) {
+					int vx = cx + dx; if (vx < 0 || vx >= size_x) continue;
+					int idx = get_index(vx, vy, vz);
+					if (is_tree_mat(ids_w[idx]) && s_bfs_stamp[idx] != ext_mark) {
+						s_bfs_stamp[idx] = ext_mark; eq.push(idx);
+					}
+				}
+			}
+			if (!eq.empty()) break;
+		}
+	}
+
+	PackedInt32Array tree_voxels;
+	bool touches_border = false;
+	int bx_min = size_x, bx_max = -1, by_min = size_y, by_max = -1, bz_min = size_z, bz_max = -1;
+	while (!eq.empty()) {
+		int c = eq.front(); eq.pop();
+		int vx = c % size_x, vy = (c / size_x) % size_y, vz = c / (size_x * size_y);
+		uint8_t p = ids_w[c];
+		if (!is_tree_mat(p)) continue;
+		if (vx == 0 || vx == size_x - 1 || vz == 0 || vz == size_z - 1) touches_border = true;
+		if (vx < bx_min) bx_min = vx;
+		if (vx > bx_max) bx_max = vx;
+		if (vy < by_min) by_min = vy;
+		if (vy > by_max) by_max = vy;
+		if (vz < bz_min) bz_min = vz;
+		if (vz > bz_max) bz_max = vz;
+		tree_voxels.push_back(chunk_gx_origin + vx);
+		tree_voxels.push_back(vy);
+		tree_voxels.push_back(chunk_gz_origin + vz);
+		tree_voxels.push_back((int)p);
+		ids_w[c] = 0; dur_w[c] = 0;
+		if (vy < min_mined_y) min_mined_y = vy;
+
+		for (int d = 0; d < 6; ++d) {
+			int nx = vx + dx6[d], ny = vy + dy6[d], nz = vz + dz6[d];
+			if (nx < 0 || nx >= size_x || ny < min_ext_y || ny >= size_y || nz < 0 || nz >= size_z) continue;
+			int ni = get_index(nx, ny, nz);
+			if (s_bfs_stamp[ni] == ext_mark) continue;
+			if (is_tree_mat(ids_w[ni])) {
+				s_bfs_stamp[ni] = ext_mark;
+				eq.push(ni);
+			}
+		}
+	}
+
+	if (tree_voxels.size() <= 0) return res;
+	Vector3 fall_dir((float)(up_com_x - neck_cx), 0.0f, (float)(up_com_z - neck_cz));
+	if (fall_dir.length_squared() < 0.04f) {
+		fall_dir = Vector3((float)(neck_cx - cx), 0.0f, (float)(neck_cz - cz));
+	}
+	if (fall_dir.length_squared() < 0.04f) fall_dir = Vector3(1.0f, 0.0f, 0.35f);
+	fall_dir.y = 0.0f;
+	fall_dir.normalize();
+
+	res["collapsed"] = true;
+	res["snapped_by_weight"] = snapped_by_weight;
+	res["snapped_voxels"] = snapped_voxels;
+	res["tree_voxels"] = tree_voxels;
+	res["fall_dir"] = fall_dir;
+	res["touches_border"] = touches_border;
+	res["min_gpos"] = Vector3i(chunk_gx_origin + bx_min, by_min, chunk_gz_origin + bz_min);
+	res["max_gpos"] = Vector3i(chunk_gx_origin + bx_max, by_max, chunk_gz_origin + bz_max);
+	res["cut_gy"] = cut_y;
+	return res;
+}
+
 Dictionary VoxelBody3D::raycast_voxel(Vector3 world_origin, Vector3 world_dir, float max_dist) const {
 	Dictionary res; res["hit"] = false; Vector3 dir = world_dir.normalized(); if (dir.length_squared() < 0.0001f) return res;
 	Vector3 local_start = (world_origin - get_world_origin_safe()) / voxel_scale, pos = local_start, step = dir * 0.42f;
@@ -949,6 +1204,7 @@ void VoxelBody3D::build_mesh_arrays() {
 	if (size_x <= 0 || size_y <= 0 || size_z <= 0 || voxel_ids.size() < size_x * size_y * size_z) {
 		pending_vertices.resize(0);
 		pending_normals.resize(0);
+		pending_uvs.resize(0);
 		pending_colors.resize(0);
 		pending_indices.resize(0);
 		return;
@@ -961,6 +1217,7 @@ void VoxelBody3D::build_mesh_arrays() {
 	if (y_lim < 0) {
 		pending_vertices.resize(0);
 		pending_normals.resize(0);
+		pending_uvs.resize(0);
 		pending_colors.resize(0);
 		pending_indices.resize(0);
 		return;
@@ -973,9 +1230,11 @@ void VoxelBody3D::build_mesh_arrays() {
 	struct MeshQuad {
 		Vector3 v0, v1, v2, v3, norm;
 		Color col;
+		Vector2 uv0, uv1, uv2, uv3;
 	};
 	std::vector<MeshQuad> quads;
 	quads.reserve(is_terrain_chunk ? 32768 : 1536);
+	auto is_foliage_blade = [](uint8_t pid) -> bool { return (pid == 52 || pid == 54 || pid == 55); };
 	auto get_key = [&](int x, int y, int z, int idx) -> uint16_t {
 		uint8_t id = ids_r[idx]; if (id == 0) return 0;
 		int hp_b = 4; if (has_dur) { int32_t md = PixelDatabase::get_pixel_fast(id).max_durability; hp_b = (md > 0) ? CLAMP((dur_r[idx] * 4) / md, 1, 4) : 4; }
@@ -989,8 +1248,8 @@ void VoxelBody3D::build_mesh_arrays() {
 		float dl_eff = (pid == 51 && dir_light > 0.50f && dir_light < 0.90f) ? (0.55f * dir_light + 0.45f * 0.90f) : dir_light;
 		float r = (0.46f + 0.54f * ((float)(key & 7) / 7.0f)) * dl_eff; return Color(p.r * r, p.g * r, p.b * r, 1.0f);
 	};
-	auto add_quad = [&](const Vector3& v0, const Vector3& v1, const Vector3& v2, const Vector3& v3, const Vector3& norm, const Color& col) {
-		quads.push_back(MeshQuad{v0, v1, v2, v3, norm, col});
+	auto add_quad_uv = [&](const Vector3& v0, const Vector3& v1, const Vector3& v2, const Vector3& v3, const Vector3& norm, const Color& col, const Vector2& uv0, const Vector2& uv1, const Vector2& uv2, const Vector2& uv3) {
+		quads.push_back(MeshQuad{v0, v1, v2, v3, norm, col, uv0, uv1, uv2, uv3});
 	};
 	std::vector<uint16_t> mask_xz(size_x * size_z, 0);
 	for (int dir = 0; dir < 2; ++dir) {
@@ -1017,8 +1276,10 @@ void VoxelBody3D::build_mesh_arrays() {
 					int h = 1; while (z + h <= z1_b) { bool ok = true; for (int kx = 0; kx < w; ++kx) if (mask_xz[(x + kx) + (z + h) * size_x] != k) { ok = false; break; } if (!ok) break; h++; }
 					for (int dz = 0; dz < h; ++dz) for (int dx = 0; dx < w; ++dx) mask_xz[(x + dx) + (z + dz) * size_x] = 0;
 					float x0 = x * s, x1 = (x + w) * s, z0 = z * s, z1 = (z + h) * s, yf = (dir == 0 ? (y + 1) : y) * s; Color col = key_to_color(k, dl);
-					if (dir == 0) add_quad(Vector3(x0, yf, z1), Vector3(x0, yf, z0), Vector3(x1, yf, z0), Vector3(x1, yf, z1), Vector3(0, 1, 0), col);
-					else add_quad(Vector3(x0, yf, z0), Vector3(x0, yf, z1), Vector3(x1, yf, z1), Vector3(x1, yf, z0), Vector3(0, -1, 0), col);
+					uint8_t pid_q = (uint8_t)(k >> 3);
+					Vector2 uv_top = is_foliage_blade(pid_q) ? Vector2(1.0f, dir == 0 ? 1.0f : 0.0f) : Vector2(0.0f, 0.0f);
+					if (dir == 0) add_quad_uv(Vector3(x0, yf, z1), Vector3(x0, yf, z0), Vector3(x1, yf, z0), Vector3(x1, yf, z1), Vector3(0, 1, 0), col, uv_top, uv_top, uv_top, uv_top);
+					else add_quad_uv(Vector3(x0, yf, z0), Vector3(x0, yf, z1), Vector3(x1, yf, z1), Vector3(x1, yf, z0), Vector3(0, -1, 0), col, uv_top, uv_top, uv_top, uv_top);
 				}
 		}
 	}
@@ -1054,8 +1315,16 @@ void VoxelBody3D::build_mesh_arrays() {
 					int h = 1; while (y + h <= max_act_y) { bool ok = true; for (int kx = 0; kx < w; ++kx) if (mask_xy[(x + kx) + (y + h) * size_x] != k) { ok = false; break; } if (!ok) break; h++; }
 					for (int dy = 0; dy < h; ++dy) for (int dx = 0; dx < w; ++dx) mask_xy[(x + dx) + (y + dy) * size_x] = 0;
 					float x0 = x * s, x1 = (x + w) * s, y0 = y * s, y1 = (y + h) * s, zf = (dir == 0 ? (z + 1) : z) * s; Color col = key_to_color(k, dl);
-					if (dir == 0) add_quad(Vector3(x0, y0, zf), Vector3(x0, y1, zf), Vector3(x1, y1, zf), Vector3(x1, y0, zf), Vector3(0, 0, 1), col);
-					else add_quad(Vector3(x1, y0, zf), Vector3(x1, y1, zf), Vector3(x0, y1, zf), Vector3(x0, y0, zf), Vector3(0, 0, -1), col);
+					uint8_t pid_q = (uint8_t)(k >> 3);
+					Vector2 uv_bot(0.0f, 0.0f), uv_top(0.0f, 0.0f);
+					if (is_foliage_blade(pid_q)) {
+						bool b_below = (y > 0) && is_foliage_blade(ids_r[get_index(x, y - 1, z)]);
+						bool b_above = (y + h < size_y) && is_foliage_blade(ids_r[get_index(x, y + h, z)]);
+						uv_bot = Vector2(1.0f, b_below ? 0.55f : 0.0f);
+						uv_top = Vector2(1.0f, b_above ? 0.55f : 1.0f);
+					}
+					if (dir == 0) add_quad_uv(Vector3(x0, y0, zf), Vector3(x0, y1, zf), Vector3(x1, y1, zf), Vector3(x1, y0, zf), Vector3(0, 0, 1), col, uv_bot, uv_top, uv_top, uv_bot);
+					else add_quad_uv(Vector3(x1, y0, zf), Vector3(x1, y1, zf), Vector3(x0, y1, zf), Vector3(x0, y0, zf), Vector3(0, 0, -1), col, uv_bot, uv_top, uv_top, uv_bot);
 				}
 		}
 	}
@@ -1090,8 +1359,16 @@ void VoxelBody3D::build_mesh_arrays() {
 					int h = 1; while (y + h <= max_act_y) { bool ok = true; for (int kz = 0; kz < w; ++kz) if (mask_zy[(z + kz) + (y + h) * size_z] != k) { ok = false; break; } if (!ok) break; h++; }
 					for (int dy = 0; dy < h; ++dy) for (int dz = 0; dz < w; ++dz) mask_zy[(z + dz) + (y + dy) * size_z] = 0;
 					float z0 = z * s, z1 = (z + w) * s, y0 = y * s, y1 = (y + h) * s, xf = (dir == 0 ? (x + 1) : x) * s; Color col = key_to_color(k, dl);
-					if (dir == 0) add_quad(Vector3(xf, y0, z1), Vector3(xf, y1, z1), Vector3(xf, y1, z0), Vector3(xf, y0, z0), Vector3(1, 0, 0), col);
-					else add_quad(Vector3(xf, y0, z0), Vector3(xf, y1, z0), Vector3(xf, y1, z1), Vector3(xf, y0, z1), Vector3(-1, 0, 0), col);
+					uint8_t pid_q = (uint8_t)(k >> 3);
+					Vector2 uv_bot(0.0f, 0.0f), uv_top(0.0f, 0.0f);
+					if (is_foliage_blade(pid_q)) {
+						bool b_below = (y > 0) && is_foliage_blade(ids_r[get_index(x, y - 1, z)]);
+						bool b_above = (y + h < size_y) && is_foliage_blade(ids_r[get_index(x, y + h, z)]);
+						uv_bot = Vector2(1.0f, b_below ? 0.55f : 0.0f);
+						uv_top = Vector2(1.0f, b_above ? 0.55f : 1.0f);
+					}
+					if (dir == 0) add_quad_uv(Vector3(xf, y0, z1), Vector3(xf, y1, z1), Vector3(xf, y1, z0), Vector3(xf, y0, z0), Vector3(1, 0, 0), col, uv_bot, uv_top, uv_top, uv_bot);
+					else add_quad_uv(Vector3(xf, y0, z0), Vector3(xf, y1, z0), Vector3(xf, y1, z1), Vector3(xf, y0, z1), Vector3(-1, 0, 0), col, uv_bot, uv_top, uv_top, uv_bot);
 				}
 		}
 	}
@@ -1100,11 +1377,13 @@ void VoxelBody3D::build_mesh_arrays() {
 	const int64_t icount = qcount * 6;
 	pending_vertices.resize(vcount);
 	pending_normals.resize(vcount);
+	pending_uvs.resize(vcount);
 	pending_colors.resize(vcount);
 	pending_indices.resize(icount);
 	if (vcount > 0) {
 		Vector3* pv = pending_vertices.ptrw();
 		Vector3* pn = pending_normals.ptrw();
+		Vector2* pu = pending_uvs.ptrw();
 		Color* pc = pending_colors.ptrw();
 		int32_t* pi = pending_indices.ptrw();
 		for (int64_t qi = 0; qi < qcount; ++qi) {
@@ -1113,6 +1392,7 @@ void VoxelBody3D::build_mesh_arrays() {
 			const int64_t ib = qi * 6;
 			const int32_t vbase = (int32_t)vb;
 			pv[vb + 0] = q.v0; pv[vb + 1] = q.v1; pv[vb + 2] = q.v2; pv[vb + 3] = q.v3;
+			pu[vb + 0] = q.uv0; pu[vb + 1] = q.uv1; pu[vb + 2] = q.uv2; pu[vb + 3] = q.uv3;
 			for (int j = 0; j < 4; ++j) {
 				pn[vb + j] = q.norm;
 				pc[vb + j] = q.col;
@@ -1131,6 +1411,9 @@ void VoxelBody3D::commit_mesh_arrays() {
 		sa.resize(Mesh::ARRAY_MAX);
 		sa[Mesh::ARRAY_VERTEX] = pending_vertices;
 		sa[Mesh::ARRAY_NORMAL] = pending_normals;
+		if (pending_uvs.size() == pending_vertices.size()) {
+			sa[Mesh::ARRAY_TEX_UV] = pending_uvs;
+		}
 		sa[Mesh::ARRAY_COLOR] = pending_colors;
 		if (pending_indices.size() > 0) {
 			sa[Mesh::ARRAY_INDEX] = pending_indices;
@@ -1139,6 +1422,7 @@ void VoxelBody3D::commit_mesh_arrays() {
 	}
 	pending_vertices.resize(0);
 	pending_normals.resize(0);
+	pending_uvs.resize(0);
 	pending_colors.resize(0);
 	pending_indices.resize(0);
 	async_generation_ready.store(false, std::memory_order_release);
@@ -1312,6 +1596,7 @@ void VoxelBody3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("evaluate_real_support_and_balance_v3", "piv_pos", "piv_basis", "half_ext", "frag_scale", "local_voxels_packed", "phys_data"), &VoxelBody3D::evaluate_real_support_and_balance_v3);
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_support_points_balance_v3", "piv_pos", "piv_basis", "com_local", "mass_kg", "support_pts"), &VoxelBody3D::evaluate_support_points_balance_v3);
 	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels", "allow_tree_core", "defer_rebuild"), &VoxelBody3D::mine_crater_v3, DEFVAL(14), DEFVAL(false), DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("evaluate_and_extract_tree_collapse_v3", "world_hit_pos"), &VoxelBody3D::evaluate_and_extract_tree_collapse_v3);
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector);
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector_async", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector_async);
 	ClassDB::bind_method(D_METHOD("set_world_seed", "world_seed"), &VoxelBody3D::set_world_seed);
