@@ -108,6 +108,11 @@ public:
 	bool check_obb_collision_v3(Vector3 box_center, Basis box_basis, Vector3 half_ext, float min_world_y = -9999.0f, float skin = 0.0006f) const;
 	Vector3 compute_obb_pushout_v3(Vector3 box_center, Basis box_basis, Vector3 half_ext, float min_world_y = -9999.0f, float skin = 0.0006f, bool horizontal_only = false) const;
 	Dictionary resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, float skin = 0.0006f) const;
+	PackedInt32Array extract_surface_voxels_packed() const;
+	Dictionary resolve_cylinder_vs_body_v3(Vector3 cyl_feet_pos, float cyl_radius, float cyl_height, Vector3 body_pos, Basis body_basis, Vector3 body_he) const;
+	bool check_point_in_body_v3(Vector3 world_pt, Vector3 body_pos, Basis body_basis, Vector3 body_he) const;
+	float probe_body_floor_y_v3(float wx, float max_y, float wz, Vector3 body_pos, Basis body_basis, Vector3 body_he) const;
+	static Dictionary resolve_body_pair_v3(Vector3 pos1, Basis b1, Vector3 he1, float fs1, Object* body1_obj, PackedInt32Array surf1_packed, Vector3 pos2, Basis b2, Vector3 he2, float fs2, Object* body2_obj, PackedInt32Array surf2_packed, float skin = 0.0006f);
 	static float compute_hand_surface_offset_v3(Basis piv_basis, Vector3 half_ext, float frag_scale, PackedInt32Array local_voxels_packed, Vector3 hand_dir, float skin = 0.0006f);
 	static Dictionary resolve_debris_pair_v3(Vector3 pos1, Basis b1, Vector3 he1, float fs1, PackedInt32Array vox1_packed, Vector3 pos2, Basis b2, Vector3 he2, float fs2, PackedInt32Array vox2_packed, float skin = 0.0006f);
 	static Dictionary analyze_debris_body_v3(PackedInt32Array local_voxels_packed, Vector3i grid_size, float frag_scale, Vector3 half_ext);
