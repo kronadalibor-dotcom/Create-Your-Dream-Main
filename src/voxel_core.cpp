@@ -806,7 +806,7 @@ Dictionary VoxelBody3D::evaluate_real_support_and_balance_v3(Vector3 piv_pos, Ba
 	return res;
 }
 
-Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels, bool allow_tree_core) {
+Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels, bool allow_tree_core, bool defer_rebuild) {
 	wake_up(); Vector3 gp = get_world_origin_safe();
 	int cx = (int)std::floor((world_hit_pos.x - gp.x) / voxel_scale), cy = (int)std::floor((world_hit_pos.y - gp.y) / voxel_scale), cz = (int)std::floor((world_hit_pos.z - gp.z) / voxel_scale);
 	uint8_t* ids_w = voxel_ids.ptrw(); int32_t* dur_w = voxel_durability.ptrw();
@@ -904,9 +904,9 @@ Dictionary VoxelBody3D::mine_crater_v3(Vector3 world_hit_pos, int radius_lim, in
 				floating_clusters.push_back(c_packed);
 			}
 		}
-		rebuild_mesh();
+		if (!defer_rebuild) rebuild_mesh();
 	}
-	Dictionary res; res["any_solid"] = any_solid; res["contact_pid"] = contact_pid; res["destroyed_voxels"] = destroyed_voxels; res["floating_clusters"] = floating_clusters;
+	Dictionary res; res["any_solid"] = any_solid; res["contact_pid"] = contact_pid; res["destroyed_voxels"] = destroyed_voxels; res["floating_clusters"] = floating_clusters; res["dirty_mesh"] = !destroyed_indices.empty();
 	return res;
 }
 
@@ -1311,7 +1311,7 @@ void VoxelBody3D::_bind_methods() {
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_ground_balance_v3", "b", "he", "phys_data"), &VoxelBody3D::evaluate_ground_balance_v3);
 	ClassDB::bind_method(D_METHOD("evaluate_real_support_and_balance_v3", "piv_pos", "piv_basis", "half_ext", "frag_scale", "local_voxels_packed", "phys_data"), &VoxelBody3D::evaluate_real_support_and_balance_v3);
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_support_points_balance_v3", "piv_pos", "piv_basis", "com_local", "mass_kg", "support_pts"), &VoxelBody3D::evaluate_support_points_balance_v3);
-	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels", "allow_tree_core"), &VoxelBody3D::mine_crater_v3, DEFVAL(14), DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels", "allow_tree_core", "defer_rebuild"), &VoxelBody3D::mine_crater_v3, DEFVAL(14), DEFVAL(false), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector);
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector_async", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector_async);
 	ClassDB::bind_method(D_METHOD("set_world_seed", "world_seed"), &VoxelBody3D::set_world_seed);
