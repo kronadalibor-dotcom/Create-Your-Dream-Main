@@ -112,12 +112,51 @@ void VoxelBody3D::build_single_tree_archetype(int idx) {
 		t_set((int)bx, (int)by - 2, (int)bz, 37); t_set((int)bx, (int)by - 3, (int)bz, 38);
 	}
 	draw_leaf((float)tgx, (float)(tby + trunk_h + 5), (float)tgz, 10.2f);
+	// Levegőben lógó / leszakadt levélpöttyök (id 35) eltávolítása BFS-sel: minden levélnek kapcsolódnia kell a törzshöz/ágakhoz!
+	std::vector<uint8_t> conn(TX * TY * TZ, 0);
+	std::vector<int> bfs_q;
+	bfs_q.reserve(16384);
+	for (int z = 0; z < TZ; ++z) {
+		for (int y = 0; y < TY; ++y) {
+			for (int x = 0; x < TX; ++x) {
+				int idx0 = t_idx(x, y, z);
+				uint8_t id = tg[idx0];
+				if (id == 33 || id == 34) {
+					conn[idx0] = 1;
+					bfs_q.push_back(idx0);
+				}
+			}
+		}
+	}
+	const int dx6[6] = {1, -1, 0, 0, 0, 0};
+	const int dy6[6] = {0, 0, 1, -1, 0, 0};
+	const int dz6[6] = {0, 0, 0, 0, 1, -1};
+	size_t head = 0;
+	while (head < bfs_q.size()) {
+		int cur = bfs_q[head++];
+		int cx0 = cur % TX;
+		int rem = cur / TX;
+		int cy0 = rem % TY;
+		int cz0 = rem / TY;
+		for (int d = 0; d < 6; ++d) {
+			int nx = cx0 + dx6[d], ny = cy0 + dy6[d], nz = cz0 + dz6[d];
+			if (nx < 0 || nx >= TX || ny < 0 || ny >= TY || nz < 0 || nz >= TZ) continue;
+			int nidx = t_idx(nx, ny, nz);
+			if (!conn[nidx] && tg[nidx] != 0) {
+				conn[nidx] = 1;
+				bfs_q.push_back(nidx);
+			}
+		}
+	}
 	std::vector<TreeVoxelOffset>& out = tree_archetypes[idx]; out.reserve(5000);
 	for (int z = 0; z < TZ; ++z)
 		for (int y = 0; y < TY; ++y)
 			for (int x = 0; x < TX; ++x) {
-				uint8_t id = tg[t_idx(x, y, z)];
-				if (id != 0) out.push_back({(int8_t)(x - tgx), (int8_t)(y - tby), (int8_t)(z - tgz), id});
+				int idx0 = t_idx(x, y, z);
+				uint8_t id = tg[idx0];
+				if (id != 0 && (conn[idx0] || id == 37 || id == 38)) {
+					out.push_back({(int8_t)(x - tgx), (int8_t)(y - tby), (int8_t)(z - tgz), id});
+				}
 			}
 }
 
@@ -224,7 +263,7 @@ void VoxelBody3D::generate_biome1_voxels_internal(int chunk_x, int chunk_z, int 
 	if (size_y < 168 || voxel_ids.size() != size_x * size_y * size_z) {
 		initialize_grid_internal(size_x, 168, size_z, voxel_scale, false);
 	}
-	int arch_count = ensure_tree_archetypes(16);
+	int arch_count = ensure_tree_archetypes(24);
 	voxel_ids.fill(0); max_filled_y = 0;
 	min_terrain_y = 999; max_terrain_y = 0; min_mined_y = 999;
 	high_min_x = size_x; high_max_x = -1; high_min_z = size_z; high_max_z = -1;
