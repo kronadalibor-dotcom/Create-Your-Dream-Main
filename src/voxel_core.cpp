@@ -3,6 +3,7 @@
 #include <godot_cpp/classes/base_material3d.hpp>
 #include <godot_cpp/variant/vector4.hpp>
 #include <cmath>
+#include <algorithm>
 #include <queue>
 #include <vector>
 
@@ -1506,6 +1507,602 @@ Dictionary VoxelBody3D::evaluate_and_extract_tree_collapse_v3(Vector3 world_hit_
 	return res;
 }
 
+Dictionary VoxelBody3D::evaluate_structure_stress_v3(Vector3 world_hit_pos, int mode_hint) {
+	Dictionary res;
+	res["overloaded"] = false;
+	res["touches_ground"] = true;
+	res["is_tree"] = false;
+	res["material_class"] = String("stone");
+	res["cut_gy"] = 0;
+	res["cut_normal"] = Vector3(0.0f, 1.0f, 0.0f);
+	res["neck_center"] = world_hit_pos;
+	res["fall_dir"] = Vector3(1.0f, 0.0f, 0.35f).normalized();
+	res["min_cap"] = 9999.0f;
+	res["load_req"] = 0.0f;
+	res["slice_voxels"] = PackedInt32Array();
+	res["upper_voxel_count"] = 0;
+
+	wake_up();
+	Vector3 gp = get_world_origin_safe();
+	int cx = (int)std::floor((world_hit_pos.x - gp.x) / voxel_scale);
+	int cy = (int)std::floor((world_hit_pos.y - gp.y) / voxel_scale);
+	int cz = (int)std::floor((world_hit_pos.z - gp.z) / voxel_scale);
+	const uint8_t* ids_r = voxel_ids.ptr();
+	if (!ids_r) return res;
+
+	auto is_wood = [](uint8_t p) -> bool { return (p == 33 || p == 34 || p == 36); };
+	auto is_tree_mat = [](uint8_t p) -> bool { return (p == 33 || p == 34 || p == 35 || p == 36 || p == 37 || p == 38); };
+	auto is_soil_mat = [](uint8_t p) -> bool { return (p == 1 || p == 7 || p == 51 || p == 37 || p == 38); };
+	auto is_solid_gen = [](uint8_t p) -> bool { return (p != 0 && p != 52 && p != 54 && p != 55); };
+	auto mat_cap_weight = [&](uint8_t p) -> float {
+		if (p == 33) return 1.0f;
+		if (p == 34 || p == 36) return 0.38f;
+		if (p == 35) return 0.12f;
+		if (is_soil_mat(p)) return 0.45f;
+		if (p >= 24 && p <= 31) return 2.15f;
+		if (p == 8 || p == 17 || (p >= 19 && p <= 21) || p == 56) return 1.45f;
+		return 0.90f;
+	};
+	auto mat_mass_weight = [&](uint8_t p) -> float {
+		if (p == 35) return 0.15f;
+		if (is_soil_mat(p)) return 0.65f;
+		if (p == 33 || p == 34 || p == 36) return 0.95f;
+		if (p >= 24 && p <= 31) return 2.40f;
+		return 1.55f;
+	};
+
+	bool is_tree = (mode_hint == 1);
+	if (mode_hint == 0) {
+		int tree_hits = 0, solid_hits = 0;
+		for (int dy = 0; dy <= 5; ++dy) {
+			int vy = cy + dy; if (vy < 2 || vy >= size_y) continue;
+			for (int dz = -3; dz <= 3; ++dz) {
+				int vz = cz + dz; if (vz < 0 || vz >= size_z) continue;
+				for (int dx = -3; dx <= 3; ++dx) {
+					int vx = cx + dx; if (vx < 0 || vx >= size_x) continue;
+					uint8_t p = ids_r[get_index(vx, vy, vz)];
+					if (is_wood(p)) tree_hits++;
+					else if (is_solid_gen(p) && !is_tree_mat(p)) solid_hits++;
+				}
+			}
+		}
+		is_tree = (tree_hits > 0 && tree_hits >= solid_hits / 3);
+	}
+
+	const int dx6[6] = {1,-1,0,0,0,0}, dy6[6] = {0,0,1,-1,0,0}, dz6[6] = {0,0,0,0,1,-1};
+	int total = size_x * size_y * size_z;
+	if ((int)s_bfs_stamp.size() < total) s_bfs_stamp.assign(total, 0);
+
+	if (is_tree) {
+		std::vector<int> upper_seeds;
+		for (int dy = 1; dy <= 7; ++dy) {
+			int vy = cy + dy; if (vy < 3 || vy >= size_y) continue;
+			for (int dz = -6; dz <= 6; ++dz) {
+				int vz = cz + dz; if (vz < 0 || vz >= size_z) continue;
+				for (int dx = -6; dx <= 6; ++dx) {
+					int vx = cx + dx; if (vx < 0 || vx >= size_x) continue;
+					int idx = get_index(vx, vy, vz);
+					if (ids_r[idx] == 33 || ids_r[idx] == 34 || ids_r[idx] == 36) upper_seeds.push_back(idx);
+				}
+			}
+			if (!upper_seeds.empty()) break;
+		}
+		if (upper_seeds.empty()) return res;
+
+		int x0 = MAX(0, cx - 32), x1 = MIN(size_x - 1, cx + 32);
+		int z0 = MAX(0, cz - 32), z1 = MIN(size_z - 1, cz + 32);
+		int y0 = 1, y1 = MIN(size_y - 1, cy + 92);
+
+		s_bfs_cur_id++; int wood_mark = s_bfs_cur_id;
+		std::queue<int> q;
+		for (int s_idx : upper_seeds) {
+			if (s_bfs_stamp[s_idx] != wood_mark) { s_bfs_stamp[s_idx] = wood_mark; q.push(s_idx); }
+		}
+
+		const int sl_min_y = MAX(2, cy - 6), sl_max_y = MIN(size_y - 2, cy + 6);
+		const int sl_count = sl_max_y - sl_min_y + 1;
+		std::vector<int> sl_core(sl_count, 0), sl_bark(sl_count, 0);
+		std::vector<double> sl_sx(sl_count, 0.0), sl_sz(sl_count, 0.0);
+		std::vector<std::vector<int>> sl_vox(sl_count);
+
+		bool touches_ground = false;
+		int upper_wood_n = 0;
+		double up_com_x = 0.0, up_com_z = 0.0;
+
+		while (!q.empty()) {
+			int c = q.front(); q.pop();
+			int vx = c % size_x, vy = (c / size_x) % size_y, vz = c / (size_x * size_y);
+			uint8_t p = ids_r[c];
+			if (vy <= 4) touches_ground = true;
+			if (vy >= cy + 2) { upper_wood_n++; up_com_x += vx; up_com_z += vz; }
+			if (vy >= sl_min_y && vy <= sl_max_y && abs(vx - cx) <= 10 && abs(vz - cz) <= 10) {
+				int si = vy - sl_min_y;
+				if (p == 33) sl_core[si]++; else sl_bark[si]++;
+				sl_sx[si] += vx; sl_sz[si] += vz;
+				sl_vox[si].push_back(c);
+			}
+			if (vy >= 1) {
+				uint8_t bp = ids_r[get_index(vx, vy - 1, vz)];
+				if (bp != 0 && !is_tree_mat(bp) && bp != 52 && bp != 54 && bp != 55) touches_ground = true;
+			}
+			for (int d = 0; d < 6; ++d) {
+				int nx = vx + dx6[d], ny = vy + dy6[d], nz = vz + dz6[d];
+				if (nx < x0 || nx > x1 || ny < y0 || ny > y1 || nz < z0 || nz > z1) continue;
+				int ni = get_index(nx, ny, nz);
+				if (s_bfs_stamp[ni] == wood_mark) continue;
+				if (is_wood(ids_r[ni])) { s_bfs_stamp[ni] = wood_mark; q.push(ni); }
+			}
+		}
+
+		if (upper_wood_n < 10) return res;
+		up_com_x /= (double)upper_wood_n;
+		up_com_z /= (double)upper_wood_n;
+
+		float min_cap = 999999.0f;
+		int best_si = -1;
+		for (int si = 0; si < sl_count; ++si) {
+			int tot_sl = sl_core[si] + sl_bark[si];
+			if (tot_sl <= 0) continue;
+			float cap = (float)sl_core[si] * 1.0f + (float)sl_bark[si] * 0.38f;
+			if (cap < min_cap) { min_cap = cap; best_si = si; }
+		}
+
+		double neck_cx = cx, neck_cz = cz;
+		int cut_y = cy;
+		float load_req = MAX(13.0f, (float)upper_wood_n * 0.015f);
+		bool overloaded = !touches_ground;
+
+		if (best_si >= 0) {
+			int tot_b = sl_core[best_si] + sl_bark[best_si];
+			neck_cx = sl_sx[best_si] / (double)tot_b;
+			neck_cz = sl_sz[best_si] / (double)tot_b;
+			cut_y = sl_min_y + best_si;
+			float ecc = (float)std::sqrt((up_com_x - neck_cx)*(up_com_x - neck_cx) + (up_com_z - neck_cz)*(up_com_z - neck_cz));
+			load_req = MAX(13.0f, (float)upper_wood_n * 0.015f) * (1.0f + ecc * 0.14f);
+			if (min_cap < load_req && min_cap < 28.0f) overloaded = true;
+		}
+
+		Vector3 fall_dir((float)(up_com_x - neck_cx), 0.0f, (float)(up_com_z - neck_cz));
+		if (fall_dir.length_squared() < 0.04f) fall_dir = Vector3((float)(neck_cx - cx), 0.0f, (float)(neck_cz - cz));
+		if (fall_dir.length_squared() < 0.04f) fall_dir = Vector3(1.0f, 0.0f, 0.35f);
+		fall_dir.y = 0.0f; fall_dir.normalize();
+
+		PackedInt32Array slice_voxels;
+		if (overloaded && touches_ground && best_si >= 0) {
+			std::vector<std::pair<float, int>> scored;
+			scored.reserve(sl_vox[best_si].size());
+			for (int s_idx : sl_vox[best_si]) {
+				int vx = s_idx % size_x, vz = s_idx / (size_x * size_y);
+				uint8_t p = ids_r[s_idx];
+				float sc = ((float)vx - (float)neck_cx) * (-fall_dir.x) + ((float)vz - (float)neck_cz) * (-fall_dir.z);
+				if (p == 34 || p == 36) sc += 2.2f;
+				scored.push_back({sc, s_idx});
+			}
+			std::sort(scored.begin(), scored.end(), [](const std::pair<float, int>& a, const std::pair<float, int>& b) { return a.first > b.first; });
+			for (const auto& pr : scored) {
+				int s_idx = pr.second;
+				int vx = s_idx % size_x, vy = (s_idx / size_x) % size_y, vz = s_idx / (size_x * size_y);
+				slice_voxels.push_back(chunk_gx_origin + vx);
+				slice_voxels.push_back(vy);
+				slice_voxels.push_back(chunk_gz_origin + vz);
+				slice_voxels.push_back((int)ids_r[s_idx]);
+			}
+		}
+
+		res["overloaded"] = overloaded;
+		res["touches_ground"] = touches_ground;
+		res["is_tree"] = true;
+		res["material_class"] = String("wood");
+		res["cut_gy"] = cut_y;
+		res["cut_normal"] = Vector3(0.0f, 1.0f, 0.0f);
+		res["neck_center"] = gp + Vector3((float)neck_cx + 0.5f, (float)cut_y + 0.5f, (float)neck_cz + 0.5f) * voxel_scale;
+		res["fall_dir"] = fall_dir;
+		res["min_cap"] = (best_si >= 0) ? min_cap : 0.0f;
+		res["load_req"] = load_req;
+		res["slice_voxels"] = slice_voxels;
+		res["upper_voxel_count"] = upper_wood_n;
+		return res;
+	}
+
+	// Altalanos szerkezet-elemzes (ko, fold, oszlop, barlangteto, vizszintes tulnyulas / hid):
+	std::vector<int> seeds;
+	int soil_cnt = 0, stone_cnt = 0;
+	for (int dy = 0; dy <= 5; ++dy) {
+		int vy = cy + dy; if (vy < 4 || vy >= size_y) continue;
+		for (int dz = -3; dz <= 3; ++dz) {
+			int vz = cz + dz; if (vz < 0 || vz >= size_z) continue;
+			for (int dx = -3; dx <= 3; ++dx) {
+				int vx = cx + dx; if (vx < 0 || vx >= size_x) continue;
+				int idx = get_index(vx, vy, vz);
+				uint8_t p = ids_r[idx];
+				if (is_solid_gen(p) && !is_tree_mat(p)) {
+					seeds.push_back(idx);
+					if (is_soil_mat(p)) soil_cnt++; else stone_cnt++;
+				}
+			}
+		}
+		if (!seeds.empty() && dy >= 1) break;
+	}
+	if (seeds.empty()) return res;
+
+	const int MAX_STRUCT_BFS = 2600;
+	int x0 = MAX(0, cx - 22), x1 = MIN(size_x - 1, cx + 22);
+	int z0 = MAX(0, cz - 22), z1 = MIN(size_z - 1, cz + 22);
+	int y0 = MAX(1, cy - 4), y1 = MIN(size_y - 1, cy + 44);
+
+	s_bfs_cur_id++; int gen_mark = s_bfs_cur_id;
+	std::queue<int> q;
+	for (int s_idx : seeds) {
+		if (s_bfs_stamp[s_idx] != gen_mark) { s_bfs_stamp[s_idx] = gen_mark; q.push(s_idx); }
+	}
+
+	const int sl_min_y = MAX(3, cy - 3), sl_max_y = MIN(size_y - 2, cy + 4);
+	const int sl_count = sl_max_y - sl_min_y + 1;
+	std::vector<float> sl_cap(sl_count, 0.0f);
+	std::vector<double> sl_sx(sl_count, 0.0), sl_sz(sl_count, 0.0);
+	std::vector<int> sl_cnt(sl_count, 0);
+	std::vector<std::vector<int>> sl_vox(sl_count);
+
+	bool touches_ground = false;
+	bool hit_mass_cap = false;
+	int comp_count = 0, upper_count = 0;
+	float upper_mass = 0.0f;
+	double up_com_x = 0.0, up_com_y = 0.0, up_com_z = 0.0;
+	int min_comp_y = size_y;
+	double sup_sx = 0.0, sup_sz = 0.0; int sup_cnt = 0;
+
+	std::vector<int> comp_indices;
+	comp_indices.reserve(512);
+
+	while (!q.empty()) {
+		int c = q.front(); q.pop();
+		int vx = c % size_x, vy = (c / size_x) % size_y, vz = c / (size_x * size_y);
+		uint8_t p = ids_r[c];
+		comp_count++;
+		comp_indices.push_back(c);
+		if (vy < min_comp_y) min_comp_y = vy;
+		if (vy <= 4 || vx == 0 || vx == size_x - 1 || vz == 0 || vz == size_z - 1) touches_ground = true;
+		if (vy <= y0) {
+			touches_ground = true;
+			sup_sx += vx; sup_sz += vz; sup_cnt++;
+			continue; // Ne ontsuk el a talaj alatti vegtelen terepet!
+		}
+		if (comp_count >= MAX_STRUCT_BFS) { touches_ground = true; hit_mass_cap = true; break; }
+
+		if (vy >= cy) {
+			float mw = mat_mass_weight(p);
+			upper_count++; upper_mass += mw;
+			up_com_x += vx * mw; up_com_y += vy * mw; up_com_z += vz * mw;
+		}
+		if (vy >= sl_min_y && vy <= sl_max_y && abs(vx - cx) <= 8 && abs(vz - cz) <= 8) {
+			int si = vy - sl_min_y;
+			sl_cap[si] += mat_cap_weight(p);
+			sl_sx[si] += vx; sl_sz[si] += vz; sl_cnt[si]++;
+			sl_vox[si].push_back(c);
+		}
+		for (int d = 0; d < 6; ++d) {
+			int nx = vx + dx6[d], ny = vy + dy6[d], nz = vz + dz6[d];
+			if (nx < x0 || nx > x1 || ny < y0 || ny > y1 || nz < z0 || nz > z1) continue;
+			int ni = get_index(nx, ny, nz);
+			if (s_bfs_stamp[ni] == gen_mark) continue;
+			uint8_t np = ids_r[ni];
+			if (is_solid_gen(np) && !is_tree_mat(np)) { s_bfs_stamp[ni] = gen_mark; q.push(ni); }
+		}
+	}
+
+	if (upper_count < 4) return res;
+	if (upper_mass > 0.001f) { up_com_x /= upper_mass; up_com_y /= upper_mass; up_com_z /= upper_mass; }
+	String mat_cls = (soil_cnt > stone_cnt) ? String("soil") : String("stone");
+
+	if (!touches_ground && comp_count >= 4 && !hit_mass_cap) {
+		Vector3 fdir((float)(up_com_x - cx), 0.0f, (float)(up_com_z - cz));
+		if (fdir.length_squared() < 0.04f) fdir = Vector3(1.0f, 0.0f, 0.25f);
+		fdir.normalize();
+		res["overloaded"] = true;
+		res["touches_ground"] = false;
+		res["is_tree"] = false;
+		res["material_class"] = mat_cls;
+		res["cut_gy"] = MAX(2, min_comp_y);
+		res["cut_normal"] = Vector3(0.0f, 1.0f, 0.0f);
+		res["neck_center"] = gp + Vector3((float)up_com_x + 0.5f, (float)min_comp_y + 0.5f, (float)up_com_z + 0.5f) * voxel_scale;
+		res["fall_dir"] = fdir;
+		res["min_cap"] = 0.0f;
+		res["load_req"] = MAX(5.0f, upper_mass * 0.025f);
+		res["upper_voxel_count"] = upper_count;
+		return res;
+	}
+
+	if (hit_mass_cap || upper_count < 10) return res;
+
+	// 1) Fuggoleges nyak / oszlop terheles ellenorzese:
+	float min_cap = 999999.0f;
+	int best_si = -1;
+	for (int si = 0; si < sl_count; ++si) {
+		if (sl_cnt[si] <= 0) continue;
+		if (sl_cap[si] < min_cap) { min_cap = sl_cap[si]; best_si = si; }
+	}
+	bool overloaded = false;
+	int cut_y = cy;
+	Vector3 cut_normal(0.0f, 1.0f, 0.0f);
+	double neck_cx = cx, neck_cz = cz;
+	float load_req = 0.0f;
+	std::vector<int> chosen_slice;
+
+	if (best_si >= 0) {
+		neck_cx = sl_sx[best_si] / (double)sl_cnt[best_si];
+		neck_cz = sl_sz[best_si] / (double)sl_cnt[best_si];
+		float ecc = (float)std::sqrt((up_com_x - neck_cx)*(up_com_x - neck_cx) + (up_com_z - neck_cz)*(up_com_z - neck_cz));
+		load_req = MAX(5.5f, upper_mass * 0.024f) * (1.0f + ecc * 0.16f);
+		if (min_cap < load_req && min_cap < 24.0f) {
+			overloaded = true;
+			cut_y = sl_min_y + best_si;
+			chosen_slice = sl_vox[best_si];
+		}
+	}
+
+	// 2) Vizszintes tulnyulas / hid / erkely hajlitas-nyiras ellenorzese:
+	if (!overloaded && sup_cnt > 0) {
+		double scx = sup_sx / (double)sup_cnt, scz = sup_sz / (double)sup_cnt;
+		double cdx = up_com_x - scx, cdz = up_com_z - scz;
+		float cant_dist = (float)std::sqrt(cdx * cdx + cdz * cdz);
+		if (cant_dist >= 3.0f) {
+			bool along_x = (std::abs(cdx) >= std::abs(cdz));
+			int dir_sign = along_x ? (cdx >= 0.0 ? 1 : -1) : (cdz >= 0.0 ? 1 : -1);
+			float h_cap = 0.0f;
+			std::vector<int> h_vox;
+			int plane_coord = along_x ? cx : cz;
+			for (int idx : comp_indices) {
+				int vx = idx % size_x, vy = (idx / size_x) % size_y, vz = idx / (size_x * size_y);
+				int coord = along_x ? vx : vz;
+				if (coord == plane_coord && abs(vy - cy) <= 5) {
+					h_cap += mat_cap_weight(ids_r[idx]);
+					h_vox.push_back(idx);
+				}
+			}
+			float h_load = MAX(4.5f, upper_mass * 0.019f * (1.0f + cant_dist * 0.28f));
+			if (!h_vox.empty() && h_cap < h_load && h_cap < 22.0f) {
+				overloaded = true;
+				min_cap = h_cap;
+				load_req = h_load;
+				cut_normal = along_x ? Vector3((float)dir_sign, 0.0f, 0.0f) : Vector3(0.0f, 0.0f, (float)dir_sign);
+				chosen_slice = h_vox;
+			}
+		}
+	}
+
+	if (!overloaded) return res;
+
+	Vector3 fall_dir((float)(up_com_x - neck_cx), 0.0f, (float)(up_com_z - neck_cz));
+	if (fall_dir.length_squared() < 0.04f) fall_dir = (std::abs(cut_normal.y) < 0.5f) ? cut_normal : Vector3(1.0f, 0.0f, 0.3f);
+	fall_dir.y = 0.0f; fall_dir.normalize();
+
+	std::vector<std::pair<float, int>> scored;
+	scored.reserve(chosen_slice.size());
+	for (int s_idx : chosen_slice) {
+		int vx = s_idx % size_x, vy = (s_idx / size_x) % size_y, vz = s_idx / (size_x * size_y);
+		float sc = (std::abs(cut_normal.y) > 0.5f)
+			? (((float)vx - (float)neck_cx) * (-fall_dir.x) + ((float)vz - (float)neck_cz) * (-fall_dir.z))
+			: ((float)vy * 1.5f);
+		scored.push_back({sc, s_idx});
+	}
+	std::sort(scored.begin(), scored.end(), [](const std::pair<float, int>& a, const std::pair<float, int>& b) { return a.first > b.first; });
+	PackedInt32Array slice_voxels;
+	for (const auto& pr : scored) {
+		int s_idx = pr.second;
+		int vx = s_idx % size_x, vy = (s_idx / size_x) % size_y, vz = s_idx / (size_x * size_y);
+		slice_voxels.push_back(chunk_gx_origin + vx);
+		slice_voxels.push_back(vy);
+		slice_voxels.push_back(chunk_gz_origin + vz);
+		slice_voxels.push_back((int)ids_r[s_idx]);
+	}
+
+	res["overloaded"] = true;
+	res["touches_ground"] = true;
+	res["is_tree"] = false;
+	res["material_class"] = mat_cls;
+	res["cut_gy"] = cut_y;
+	res["cut_normal"] = cut_normal;
+	res["neck_center"] = gp + Vector3((float)neck_cx + 0.5f, (float)cut_y + 0.5f, (float)neck_cz + 0.5f) * voxel_scale;
+	res["fall_dir"] = fall_dir;
+	res["min_cap"] = min_cap;
+	res["load_req"] = load_req;
+	res["slice_voxels"] = slice_voxels;
+	res["upper_voxel_count"] = upper_count;
+	return res;
+}
+
+Dictionary VoxelBody3D::extract_structure_from_cut_v3(Vector3 world_hit_pos, int cut_gy, bool is_tree, Vector3 cut_normal) {
+	Dictionary res;
+	res["extracted"] = false;
+	res["touches_border"] = false;
+	res["is_tree"] = is_tree;
+	wake_up();
+
+	Vector3 gp = get_world_origin_safe();
+	int cx = (int)std::floor((world_hit_pos.x - gp.x) / voxel_scale);
+	int cy = (int)std::floor((world_hit_pos.y - gp.y) / voxel_scale);
+	int cz = (int)std::floor((world_hit_pos.z - gp.z) / voxel_scale);
+	uint8_t* ids_w = voxel_ids.ptrw();
+	int32_t* dur_w = voxel_durability.ptrw();
+	if (!ids_w) return res;
+
+	auto is_tree_mat = [](uint8_t p) -> bool { return (p == 33 || p == 34 || p == 35 || p == 36 || p == 37 || p == 38); };
+	auto is_solid_gen = [](uint8_t p) -> bool { return (p != 0 && p != 52 && p != 54 && p != 55); };
+	auto match_mat = [&](uint8_t p) -> bool { return is_tree ? is_tree_mat(p) : (is_solid_gen(p) && !is_tree_mat(p)); };
+
+	const bool horiz_cut = (!is_tree && std::abs(cut_normal.y) < 0.5f);
+	const int min_ext_y = horiz_cut ? MAX(2, cy - 8) : MAX(2, cut_gy);
+	const int max_ext_voxels = is_tree ? 18000 : 2400;
+
+	int total = size_x * size_y * size_z;
+	if ((int)s_bfs_stamp.size() < total) s_bfs_stamp.assign(total, 0);
+	s_bfs_cur_id++; int ext_mark = s_bfs_cur_id;
+	std::queue<int> eq;
+
+	auto side_ok = [&](int vx, int vy, int vz) -> bool {
+		if (vy < min_ext_y || vy >= size_y) return false;
+		if (horiz_cut) {
+			float proj = ((float)(vx - cx)) * cut_normal.x + ((float)(vz - cz)) * cut_normal.z;
+			return proj >= 0.0f;
+		}
+		return true;
+	};
+
+	for (int dy = 0; dy <= 10; ++dy) {
+		int vy = (horiz_cut ? cy : cut_gy) + dy;
+		if (vy < min_ext_y || vy >= size_y) continue;
+		for (int dz = -8; dz <= 8; ++dz) {
+			int vz = cz + dz; if (vz < 0 || vz >= size_z) continue;
+			for (int dx = -8; dx <= 8; ++dx) {
+				int vx = cx + dx; if (vx < 0 || vx >= size_x) continue;
+				if (!side_ok(vx, vy, vz)) continue;
+				int idx = get_index(vx, vy, vz);
+				if (match_mat(ids_w[idx]) && s_bfs_stamp[idx] != ext_mark) {
+					s_bfs_stamp[idx] = ext_mark; eq.push(idx);
+				}
+			}
+		}
+		if (!eq.empty()) break;
+	}
+	if (eq.empty()) return res;
+
+	const int dx6[6] = {1,-1,0,0,0,0}, dy6[6] = {0,0,1,-1,0,0}, dz6[6] = {0,0,0,0,1,-1};
+	std::vector<int> collected;
+	collected.reserve(is_tree ? 1024 : 256);
+	bool touches_border = false;
+	bool aborted_ground = false;
+	int bx_min = size_x, bx_max = -1, by_min = size_y, by_max = -1, bz_min = size_z, bz_max = -1;
+	double com_x = 0.0, com_z = 0.0;
+
+	while (!eq.empty()) {
+		int c = eq.front(); eq.pop();
+		int vx = c % size_x, vy = (c / size_x) % size_y, vz = c / (size_x * size_y);
+		if (!match_mat(ids_w[c])) continue;
+		if (!is_tree && vy <= 4) { aborted_ground = true; break; }
+		collected.push_back(c);
+		if ((int)collected.size() >= max_ext_voxels) {
+			if (!is_tree) { aborted_ground = true; break; }
+			else break;
+		}
+		if (vx == 0 || vx == size_x - 1 || vz == 0 || vz == size_z - 1) touches_border = true;
+		if (vx < bx_min) bx_min = vx;
+		if (vx > bx_max) bx_max = vx;
+		if (vy < by_min) by_min = vy;
+		if (vy > by_max) by_max = vy;
+		if (vz < bz_min) bz_min = vz;
+		if (vz > bz_max) bz_max = vz;
+		com_x += vx; com_z += vz;
+
+		for (int d = 0; d < 6; ++d) {
+			int nx = vx + dx6[d], ny = vy + dy6[d], nz = vz + dz6[d];
+			if (nx < 0 || nx >= size_x || ny < min_ext_y || ny >= size_y || nz < 0 || nz >= size_z) continue;
+			if (!side_ok(nx, ny, nz)) continue;
+			int ni = get_index(nx, ny, nz);
+			if (s_bfs_stamp[ni] == ext_mark) continue;
+			if (match_mat(ids_w[ni])) { s_bfs_stamp[ni] = ext_mark; eq.push(ni); }
+		}
+	}
+
+	if (aborted_ground || collected.size() < 4) return res;
+
+	PackedInt32Array struct_voxels;
+	struct_voxels.resize((int64_t)collected.size() * 4);
+	int32_t* sv_w = struct_voxels.ptrw();
+	for (size_t i = 0; i < collected.size(); ++i) {
+		int c = collected[i];
+		int vx = c % size_x, vy = (c / size_x) % size_y, vz = c / (size_x * size_y);
+		int64_t bi = (int64_t)i * 4;
+		sv_w[bi] = chunk_gx_origin + vx;
+		sv_w[bi + 1] = vy;
+		sv_w[bi + 2] = chunk_gz_origin + vz;
+		sv_w[bi + 3] = (int32_t)ids_w[c];
+		ids_w[c] = 0; dur_w[c] = 0;
+		if (vy < min_mined_y) min_mined_y = vy;
+	}
+
+	com_x /= (double)collected.size();
+	com_z /= (double)collected.size();
+	Vector3 fall_dir((float)(com_x - cx), 0.0f, (float)(com_z - cz));
+	if (fall_dir.length_squared() < 0.04f) fall_dir = horiz_cut ? cut_normal : Vector3(1.0f, 0.0f, 0.35f);
+	fall_dir.y = 0.0f; fall_dir.normalize();
+
+	res["extracted"] = true;
+	res["structure_voxels"] = struct_voxels;
+	res["fall_dir"] = fall_dir;
+	res["touches_border"] = touches_border;
+	res["min_gpos"] = Vector3i(chunk_gx_origin + bx_min, by_min, chunk_gz_origin + bz_min);
+	res["max_gpos"] = Vector3i(chunk_gx_origin + bx_max, by_max, chunk_gz_origin + bz_max);
+	res["cut_gy"] = cut_gy;
+	res["is_tree"] = is_tree;
+	return res;
+}
+
+Dictionary VoxelBody3D::raycast_body_voxel_v3(Vector3 world_origin, Vector3 world_dir, float max_dist, Vector3 body_pos, Basis body_basis, Vector3 body_he) const {
+	Dictionary res;
+	res["hit"] = false;
+	if (size_x <= 0 || size_y <= 0 || size_z <= 0 || voxel_ids.size() < size_x * size_y * size_z) return res;
+	Vector3 wd = world_dir.normalized();
+	if (wd.length_squared() < 0.0001f || max_dist <= 0.0f) return res;
+
+	Basis b_inv = body_basis.inverse();
+	Vector3 loc_o = cyd_b_mul(b_inv, world_origin - body_pos) + body_he;
+	Vector3 loc_d = cyd_b_mul(b_inv, wd).normalized();
+	Vector3 box_max((float)size_x * voxel_scale, (float)size_y * voxel_scale, (float)size_z * voxel_scale);
+
+	float t_min = 0.0f, t_max = max_dist;
+	for (int axis = 0; axis < 3; ++axis) {
+		float o = loc_o[axis], d = loc_d[axis], bmax = box_max[axis];
+		if (std::abs(d) < 1e-6f) {
+			if (o < 0.0f || o > bmax) return res;
+		} else {
+			float inv_d = 1.0f / d;
+			float t1 = (0.0f - o) * inv_d;
+			float t2 = (bmax - o) * inv_d;
+			if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
+			if (t1 > t_min) t_min = t1;
+			if (t2 < t_max) t_max = t2;
+			if (t_min > t_max) return res;
+		}
+	}
+
+	const uint8_t* ids_r = voxel_ids.ptr();
+	float step = MAX(0.015f, voxel_scale * 0.22f);
+	float t = MAX(0.0f, t_min - step * 0.5f);
+	Vector3 p0 = loc_o + loc_d * t;
+	Vector3i prev_v((int)std::floor(p0.x / voxel_scale), (int)std::floor(p0.y / voxel_scale), (int)std::floor(p0.z / voxel_scale));
+
+	while (t <= t_max + step * 0.5f) {
+		Vector3 p = loc_o + loc_d * t;
+		int vx = (int)std::floor(p.x / voxel_scale);
+		int vy = (int)std::floor(p.y / voxel_scale);
+		int vz = (int)std::floor(p.z / voxel_scale);
+		if (is_valid_coord(vx, vy, vz)) {
+			uint8_t pid = ids_r[get_index(vx, vy, vz)];
+			if (pid != 0 && pid != 52 && pid != 54 && pid != 55) {
+				Vector3i cur_v(vx, vy, vz);
+				Vector3i diff = prev_v - cur_v;
+				Vector3 loc_n = -loc_d;
+				if (std::abs(diff.x) >= std::abs(diff.y) && std::abs(diff.x) >= std::abs(diff.z) && diff.x != 0) loc_n = Vector3(diff.x > 0 ? 1.0f : -1.0f, 0.0f, 0.0f);
+				else if (std::abs(diff.z) >= std::abs(diff.y) && diff.z != 0) loc_n = Vector3(0.0f, 0.0f, diff.z > 0 ? 1.0f : -1.0f);
+				else if (diff.y != 0) loc_n = Vector3(0.0f, diff.y > 0 ? 1.0f : -1.0f, 0.0f);
+
+				Vector3 world_hit = body_pos + cyd_b_mul(body_basis, p - body_he);
+				Vector3 world_norm = cyd_b_mul(body_basis, loc_n).normalized();
+				res["hit"] = true;
+				res["distance"] = t;
+				res["local_pos"] = cur_v;
+				res["pixel_id"] = (int)pid;
+				res["hit_point"] = world_hit;
+				res["hit_normal"] = world_norm;
+				return res;
+			}
+		}
+		prev_v = Vector3i(vx, vy, vz);
+		t += step;
+	}
+	return res;
+}
+
 Dictionary VoxelBody3D::raycast_voxel(Vector3 world_origin, Vector3 world_dir, float max_dist) const {
 	Dictionary res; res["hit"] = false; Vector3 dir = world_dir.normalized(); if (dir.length_squared() < 0.0001f) return res;
 	Vector3 local_start = (world_origin - get_world_origin_safe()) / voxel_scale, pos = local_start, step = dir * 0.42f;
@@ -1943,6 +2540,9 @@ void VoxelBody3D::_bind_methods() {
 	ClassDB::bind_static_method("VoxelBody3D", D_METHOD("evaluate_support_points_balance_v3", "piv_pos", "piv_basis", "com_local", "mass_kg", "support_pts"), &VoxelBody3D::evaluate_support_points_balance_v3);
 	ClassDB::bind_method(D_METHOD("mine_crater_v3", "world_hit_pos", "radius_lim", "radius_sq", "base_damage", "max_destroy_voxels", "allow_tree_core", "defer_rebuild"), &VoxelBody3D::mine_crater_v3, DEFVAL(14), DEFVAL(false), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("evaluate_and_extract_tree_collapse_v3", "world_hit_pos"), &VoxelBody3D::evaluate_and_extract_tree_collapse_v3);
+	ClassDB::bind_method(D_METHOD("evaluate_structure_stress_v3", "world_hit_pos", "mode_hint"), &VoxelBody3D::evaluate_structure_stress_v3, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("extract_structure_from_cut_v3", "world_hit_pos", "cut_gy", "is_tree", "cut_normal"), &VoxelBody3D::extract_structure_from_cut_v3, DEFVAL(Vector3(0, 1, 0)));
+	ClassDB::bind_method(D_METHOD("raycast_body_voxel_v3", "world_origin", "world_dir", "max_dist", "body_pos", "body_basis", "body_he"), &VoxelBody3D::raycast_body_voxel_v3);
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector);
 	ClassDB::bind_method(D_METHOD("generate_biome1_sector_async", "chunk_x", "chunk_z", "world_seed"), &VoxelBody3D::generate_biome1_sector_async);
 	ClassDB::bind_method(D_METHOD("set_world_seed", "world_seed"), &VoxelBody3D::set_world_seed);
