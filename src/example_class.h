@@ -121,6 +121,9 @@ public:
 	static Dictionary evaluate_support_points_balance_v3(Vector3 piv_pos, Basis piv_basis, Vector3 com_local, float mass_kg, PackedVector3Array support_pts);
 	Dictionary mine_crater_v3(Vector3 world_hit_pos, int radius_lim, int radius_sq, float base_damage, int max_destroy_voxels = 14, bool allow_tree_core = false, bool defer_rebuild = false);
 	Dictionary evaluate_and_extract_tree_collapse_v3(Vector3 world_hit_pos);
+	Dictionary evaluate_structure_stress_v3(Vector3 world_hit_pos, int mode_hint = 0);
+	Dictionary extract_structure_from_cut_v3(Vector3 world_hit_pos, int cut_gy, bool is_tree, Vector3 cut_normal = Vector3(0, 1, 0));
+	Dictionary raycast_body_voxel_v3(Vector3 world_origin, Vector3 world_dir, float max_dist, Vector3 body_pos, Basis body_basis, Vector3 body_he) const;
 
 	void generate_biome1_sector(int chunk_x, int chunk_z, int world_seed);
 	void generate_biome1_sector_async(int chunk_x, int chunk_z, int world_seed);
