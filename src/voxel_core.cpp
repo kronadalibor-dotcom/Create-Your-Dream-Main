@@ -1649,7 +1649,7 @@ Dictionary VoxelBody3D::evaluate_structure_stress_v3(Vector3 world_hit_pos, int 
 
 		double neck_cx = cx, neck_cz = cz;
 		int cut_y = cy;
-		float load_req = MAX(13.0f, (float)upper_wood_n * 0.015f);
+		float load_req = MAX(22.0f, (float)upper_wood_n * 0.032f);
 		bool overloaded = !touches_ground;
 
 		if (best_si >= 0) {
@@ -1658,8 +1658,8 @@ Dictionary VoxelBody3D::evaluate_structure_stress_v3(Vector3 world_hit_pos, int 
 			neck_cz = sl_sz[best_si] / (double)tot_b;
 			cut_y = sl_min_y + best_si;
 			float ecc = (float)std::sqrt((up_com_x - neck_cx)*(up_com_x - neck_cx) + (up_com_z - neck_cz)*(up_com_z - neck_cz));
-			load_req = MAX(13.0f, (float)upper_wood_n * 0.015f) * (1.0f + ecc * 0.14f);
-			if (min_cap < load_req && min_cap < 28.0f) overloaded = true;
+			load_req = MAX(22.0f, (float)upper_wood_n * 0.032f) * (1.0f + ecc * 0.18f);
+			if (min_cap < load_req && min_cap < 36.0f) overloaded = true;
 		}
 
 		Vector3 fall_dir((float)(up_com_x - neck_cx), 0.0f, (float)(up_com_z - neck_cz));
@@ -1993,13 +1993,29 @@ Dictionary VoxelBody3D::extract_structure_from_cut_v3(Vector3 world_hit_pos, int
 		if (vz > bz_max) bz_max = vz;
 		com_x += vx; com_z += vz;
 
-		for (int d = 0; d < 6; ++d) {
-			int nx = vx + dx6[d], ny = vy + dy6[d], nz = vz + dz6[d];
-			if (nx < 0 || nx >= size_x || ny < min_ext_y || ny >= size_y || nz < 0 || nz >= size_z) continue;
-			if (!side_ok(nx, ny, nz)) continue;
-			int ni = get_index(nx, ny, nz);
-			if (s_bfs_stamp[ni] == ext_mark) continue;
-			if (match_mat(ids_w[ni])) { s_bfs_stamp[ni] = ext_mark; eq.push(ni); }
+		if (is_tree) {
+			for (int dz = -1; dz <= 1; ++dz) {
+				int nz = vz + dz; if (nz < 0 || nz >= size_z) continue;
+				for (int dy = -1; dy <= 1; ++dy) {
+					int ny = vy + dy; if (ny < min_ext_y || ny >= size_y) continue;
+					for (int dx = -1; dx <= 1; ++dx) {
+						if (dx == 0 && dy == 0 && dz == 0) continue;
+						int nx = vx + dx; if (nx < 0 || nx >= size_x) continue;
+						int ni = get_index(nx, ny, nz);
+						if (s_bfs_stamp[ni] == ext_mark) continue;
+						if (match_mat(ids_w[ni])) { s_bfs_stamp[ni] = ext_mark; eq.push(ni); }
+					}
+				}
+			}
+		} else {
+			for (int d = 0; d < 6; ++d) {
+				int nx = vx + dx6[d], ny = vy + dy6[d], nz = vz + dz6[d];
+				if (nx < 0 || nx >= size_x || ny < min_ext_y || ny >= size_y || nz < 0 || nz >= size_z) continue;
+				if (!side_ok(nx, ny, nz)) continue;
+				int ni = get_index(nx, ny, nz);
+				if (s_bfs_stamp[ni] == ext_mark) continue;
+				if (match_mat(ids_w[ni])) { s_bfs_stamp[ni] = ext_mark; eq.push(ni); }
+			}
 		}
 	}
 
