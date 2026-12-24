@@ -330,7 +330,8 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 			bool vox_has_floor = false;
 			for (int lzt = lz0; lzt <= lz1; ++lzt) {
 				for (int lxt = lx0; lxt <= lx1; ++lxt) {
-					if (is_solid_voxel_fast(ids_r, lxt, ly_bot, lzt) && !is_solid_voxel_fast(ids_r, lxt, ly_bot + 1, lzt)) {
+					uint8_t fp_id = ids_r[get_index(lxt, ly_bot, lzt)];
+					if (is_solid_voxel_fast(ids_r, lxt, ly_bot, lzt) && !(count >= 200 && fp_id == 35) && !is_solid_voxel_fast(ids_r, lxt, ly_bot + 1, lzt)) {
 						float top_y = gp.y + (ly_bot + 1) * voxel_scale, req_lift = top_y - bot_y;
 						if (req_lift > 0.0f && req_lift <= 0.48f) {
 							if (req_lift > max_lift_y) max_lift_y = req_lift;
@@ -345,7 +346,8 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 		if (ly_top >= 1 && ly_top < size_y) {
 			for (int lzt = lz0; lzt <= lz1; ++lzt) {
 				for (int lxt = lx0; lxt <= lx1; ++lxt) {
-					if (is_solid_voxel_fast(ids_r, lxt, ly_top, lzt) && !is_solid_voxel_fast(ids_r, lxt, ly_top - 1, lzt)) {
+					uint8_t cp_id = ids_r[get_index(lxt, ly_top, lzt)];
+					if (is_solid_voxel_fast(ids_r, lxt, ly_top, lzt) && !(count >= 200 && cp_id == 35) && !is_solid_voxel_fast(ids_r, lxt, ly_top - 1, lzt)) {
 						float req_drop = top_pt_y - (gp.y + ly_top * voxel_scale);
 						if (req_drop > 0.0f && req_drop <= 0.48f) {
 							if (req_drop > max_drop_y) max_drop_y = req_drop;
@@ -397,11 +399,12 @@ Dictionary VoxelBody3D::resolve_debris_voxels_world_v3(Vector3 piv_pos, Basis pi
 					if (ov_y <= 0.0012f) continue;
 					for (int lx = lx0; lx <= lx1; ++lx) {
 						if (!is_solid_voxel_fast(ids_r, lx, ly, lz)) continue;
+						uint8_t hit_wpid = ids_r[get_index(lx, ly, lz)];
+						if (count >= 200 && hit_wpid == 35) continue;
 						float wx0 = gp.x + lx * voxel_scale, wx1 = wx0 + voxel_scale;
 						float ov_x = MIN(vw.x + v_ext.x, wx1) - MAX(vw.x - v_ext.x, wx0);
 						if (ov_x <= 0.0012f) continue;
 
-						uint8_t hit_wpid = ids_r[get_index(lx, ly, lz)];
 						if (pass == 0) {
 							record_impact(Vector3((wx0 + wx1) * 0.5f, (wy0 + wy1) * 0.5f, (wz0 + wz1) * 0.5f), hit_wpid, lv_x, lv_y, lv_z, lv_pid);
 						}
@@ -1932,7 +1935,7 @@ Dictionary VoxelBody3D::extract_structure_from_cut_v3(Vector3 world_hit_pos, int
 
 	const bool horiz_cut = (!is_tree && std::abs(cut_normal.y) < 0.5f);
 	const int min_ext_y = horiz_cut ? MAX(2, cy - 8) : MAX(2, cut_gy);
-	const int max_ext_voxels = is_tree ? 18000 : 2400;
+	const int max_ext_voxels = is_tree ? 48000 : 4000;
 
 	int total = size_x * size_y * size_z;
 	if ((int)s_bfs_stamp.size() < total) s_bfs_stamp.assign(total, 0);
@@ -1962,7 +1965,7 @@ Dictionary VoxelBody3D::extract_structure_from_cut_v3(Vector3 world_hit_pos, int
 				}
 			}
 		}
-		if (!eq.empty()) break;
+		if (is_tree ? (eq.size() >= 6 || (dy >= 4 && !eq.empty())) : !eq.empty()) break;
 	}
 	if (eq.empty()) return res;
 
