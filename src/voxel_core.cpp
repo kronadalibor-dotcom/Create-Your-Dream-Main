@@ -1096,7 +1096,7 @@ Dictionary VoxelBody3D::evaluate_real_support_and_balance_v3(Vector3 piv_pos, Ba
 
 	PackedVector3Array sup_pts;
 	auto add_pt = [&](float wx, float wy, float wz) {
-		if (sup_pts.size() >= 32) return;
+		if (sup_pts.size() >= 64) return;
 		Vector3 cand(wx, wy, wz);
 		for (int k = 0; k < sup_pts.size(); ++k) {
 			Vector3 d = sup_pts[k] - cand;
@@ -1105,7 +1105,8 @@ Dictionary VoxelBody3D::evaluate_real_support_and_balance_v3(Vector3 piv_pos, Ba
 		sup_pts.push_back(cand);
 	};
 
-	for (int i = 0; i < count; ++i) {
+	const int stride = (count > 220) ? MAX(1, count / 220) : 1;
+	for (int i = 0; i < count; i += stride) {
 		Vector3 loc_c((vox_r[i*4]+0.5f)*frag_scale - half_ext.x, (vox_r[i*4+1]+0.5f)*frag_scale - half_ext.y, (vox_r[i*4+2]+0.5f)*frag_scale - half_ext.z);
 		Vector3 vw = piv_pos + cyd_b_mul(piv_basis, loc_c);
 		float bot_y = vw.y - v_ext.y;
@@ -1127,7 +1128,11 @@ Dictionary VoxelBody3D::evaluate_real_support_and_balance_v3(Vector3 piv_pos, Ba
 				float ix0 = MAX(fx0, wx0), ix1 = MIN(fx1, wx1);
 				if (ix1 - ix0 <= 0.003f) continue;
 				for (int lyt = ly1; lyt >= ly0; --lyt) {
-					if (is_solid_voxel_fast(ids_r, lxt, lyt, lzt) && !is_solid_voxel_fast(ids_r, lxt, lyt + 1, lzt)) {
+					uint8_t sp_id = ids_r[get_index(lxt, lyt, lzt)];
+					bool solid_s = is_solid_voxel_fast(ids_r, lxt, lyt, lzt) && !(count >= 200 && sp_id == 35);
+					uint8_t up_id = ids_r[get_index(lxt, lyt + 1, lzt)];
+					bool air_above = !is_solid_voxel_fast(ids_r, lxt, lyt + 1, lzt) || (count >= 200 && up_id == 35);
+					if (solid_s && air_above) {
 						float top_y = gp.y + (lyt + 1) * voxel_scale;
 						if (std::fabs(bot_y - top_y) <= 0.036f) {
 							float pad_x = MIN(0.002f, (ix1 - ix0) * 0.25f);
